@@ -1,0 +1,844 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — Miúdo (Personal & Family Income Manager)
+// ===============================================================
+//
+// This security rules file assumes and enforces the following data
+// structures and atomic multi-document WriteBatch workflows:
+//
+// 1. Collection: /users/{userId}
+//    Document ID: {userId} (must equal request.auth.uid)
+//    Visibility: Strictly private to the document owner (non-enumerable; list denied)
+//    Required Fields:
+//      - uid: string (required, immutable, == userId == request.auth.uid, 1..128 chars)
+//      - name: string (required, 1..100 chars)
+//      - email: string (required, valid email format, 3..254 chars)
+//      - familyId: string (required, valid doc ID, 1..128 chars)
+//      - role: string (required, 'owner' | 'member', verified against family.ownerId)
+//      - inviteCodeUsed: string (required, 6..12 chars)
+//      - createdAt: timestamp (required, immutable)
+//      - updatedAt: timestamp (required)
+//    Optional Onboarding / Profile Fields:
+//      - profileCompleted: bool (optional)
+//      - tutorialCompleted: bool (optional)
+//      - photoBase64: string (optional, 0..250000 chars)
+//      - deviceId: string (optional, 0..128 chars)
+//      - deviceName: string (optional, 0..100 chars)
+//      - incomeFrequency: string (optional, 'monthly' | 'weekly' | 'variable')
+//      - incomeCents: int (optional, 0..100000000000)
+//      - whatsappPhone: string (optional, 0..20 chars)
+//      - workDaysPerPeriod: int (optional, 0..31; 0 = not set)
+//      - missedWorkDates: list (optional, max 120 items; ISO date strings YYYY-MM-DD)
+//
+// 2. Subcollection: /users/{userId}/devices/{deviceId}
+//    Document ID: {deviceId} (1..128 chars, matches ^[a-zA-Z0-9_-]+$)
+//    Visibility: Strictly private to the document owner (isOwner(userId))
+//    Required & Allowed Fields (exact match):
+//      - deviceId: string (required, immutable, == deviceId, 1..128 chars, ^[a-zA-Z0-9_-]+$)
+//      - uid: string (required, immutable, == userId == request.auth.uid, 1..128 chars)
+//      - familyId: string (required, valid doc ID, 1..128 chars)
+//      - deviceName: string (required, 1..100 chars)
+//      - platform: string (required, 'web' | 'android' | 'ios' | 'windows' | 'macos' | 'linux')
+//      - fcmToken: string (required, 0..4096 chars)
+//      - notificationsEnabled: bool (required)
+//      - createdAt: timestamp (required, immutable)
+//      - updatedAt: timestamp (required)
+//
+// 3. Collection: /families/{familyId}
+//    Document ID: {familyId}
+//    Visibility: Authenticated members listed in resource.data.memberIds
+//    Required Fields:
+//      - name: string (required, 1..100 chars)
+//      - ownerId: string (required, immutable, == creator uid, 1..128 chars)
+//      - inviteCode: string (required, immutable, 6..12 uppercase alphanumeric chars)
+//      - memberIds: list<string> (required, 1..50 unique member UIDs)
+//      - createdAt: timestamp (required, immutable)
+//      - updatedAt: timestamp (required)
+//    Optional Family Financial Configuration Fields (mutable by family ownerId only):
+//      - setupCompleted: bool (optional)
+//      - emergencyReserveMonthlyCents: int (optional, 0..100000000000)
+//      - groceryBudgetMonthlyCents: int (optional, 0..100000000000)
+//      - minWeeklyFreeCents: int (optional, 0..100000000000)
+//
+// 4. Subcollection: /families/{familyId}/members/{memberId}
+//    Document ID: {memberId} (must equal member's uid)
+//    Visibility: Authenticated members of parent /families/{familyId}
+//    Required Fields:
+//      - uid: string (required, immutable, == memberId, 1..128 chars)
+//      - name: string (required, 1..100 chars)
+//      - email: string (required, valid email format, 3..254 chars)
+//      - role: string (required, immutable, 'owner' | 'member', verified against family.ownerId)
+//      - joinedAt: timestamp (required, immutable)
+//    Optional Synced Member Profile Fields:
+//      - photoBase64: string (optional, 0..250000 chars)
+//      - deviceName: string (optional, 0..100 chars)
+//      - incomeFrequency: string (optional, 'monthly' | 'weekly' | 'variable')
+//      - incomeCents: int (optional, 0..100000000000)
+//      - whatsappPhone: string (optional, 0..20 chars)
+//      - workDaysPerPeriod: int (optional, 0..31; 0 = not set)
+//      - missedWorkDates: list (optional, max 120 items; ISO date strings YYYY-MM-DD)
+//      - updatedAt: timestamp (optional)
+//
+// 5. Collection: /family_invites/{inviteCode}
+//    Document ID: {inviteCode} (6..12 uppercase alphanumeric chars)
+//    Visibility: Direct document get only for authenticated users (list denied to prevent code enumeration)
+//    Required & Allowed Fields:
+//      - code: string (required, immutable, == inviteCode, 6..12 uppercase alphanumeric chars)
+//      - familyId: string (required, immutable, valid doc ID, 1..128 chars)
+//      - familyName: string (required, 1..100 chars)
+//      - ownerId: string (required, immutable, == family owner uid, 1..128 chars)
+//      - createdAt: timestamp (required, immutable)
+//
+// 6. Subcollection: /families/{familyId}/bills/{billId}
+//    Visibility/Writes: Authenticated members of parent family (delete allowed)
+//    Required Fields:
+//      - name: string (1..100)
+//      - category: string ('rent'|'electricity'|'water'|'internet'|'gas'|'phone'|'condo'|'other')
+//      - amountCents: int (0..100000000000)
+//      - dueDay: int (1..31)
+//      - assigneeUid: string (0..128; empty = shared, else must be in family memberIds)
+//      - autoDeduct: bool (true requires non-empty assigneeUid)
+//      - paidWeek: int (0..4)
+//      - createdBy: string (1..128, == auth uid on create, immutable)
+//      - createdAt: timestamp (immutable)
+//      - updatedAt: timestamp
+//    Optional Fields:
+//      - isVariable: bool (optional; true requires amountInputDay in 1..31)
+//      - amountInputDay: int (optional, 0..31; 1..31 required when isVariable == true)
+//      - paidMonths: list (optional, max 120 items)
+//      - isInstallment: bool (optional)
+//      - totalDebtCents: int (optional, 0..100000000000)
+//      - downPaymentCents: int (optional, 0..100000000000)
+//      - paidInstallmentsCents: int (optional, 0..100000000000)
+//      - isGoal: bool (optional)
+//      - goalMonths: int (optional, 0..10)
+//      - invoiceOpenDay: int (optional, 0..31; 0 = not set, 1..31 = day of month when invoice opens for payment)
+//
+// 7. Subcollection: /families/{familyId}/boxes/{boxId} (caixinhas / savings envelopes)
+//    Visibility/Writes: Authenticated members of parent family (delete allowed)
+//    Required Fields:
+//      - name: string (1..100)
+//      - iconKey: string ('shield'|'cart'|'savings'|'beach'|'car'|'school'|'health'|'star')
+//      - allocationCents: int (0..100000000000)
+//      - period: string ('monthly'|'weekly')
+//      - balanceCents: int (0..100000000000)
+//      - goalCents: int (0..100000000000)
+//      - assigneeUid: string (0..128; empty = shared, else must be in family memberIds)
+//      - createdBy: string (1..128, == auth uid on create, immutable)
+//      - createdAt: timestamp (immutable)
+//      - updatedAt: timestamp
+//    Optional Fields:
+//      - billId: string (optional, 0..128 chars)
+//      - isReplacement: bool (optional)
+//      - intervalCount: int (optional, 1..24)
+//
+// 8. Subcollection: /families/{familyId}/cards/{cardId}
+//    Visibility/Writes: Authenticated members of parent family (delete allowed)
+//    Required Fields:
+//      - name: string (1..100)
+//      - last4: string (0..4)
+//      - limitCents: int (0..100000000000)
+//      - closingDay: int (1..31)
+//      - dueDay: int (1..31)
+//      - currentInvoiceCents: int (0..100000000000)
+//      - subscriptions: list (max 50 items)
+//      - assigneeUid: string (0..128; empty = shared, else must be in family memberIds)
+//      - paidMonths: list (max 120 items)
+//      - createdBy: string (1..128, == auth uid on create, immutable)
+//      - createdAt: timestamp (immutable)
+//      - updatedAt: timestamp
+//    Optional Fields:
+//      - expiry: string (optional, 0..10 chars)
+//      - purchases: list (optional, max 100 items)
+//
+// 9. Subcollection: /families/{familyId}/incomes/{incomeId} (variable-income payment entries)
+//    Visibility/Writes: Authenticated members of parent family (delete allowed)
+//    Required & Allowed Fields (exact match):
+//      - uid: string (1..128, must be in family memberIds)
+//      - title: string (1..100)
+//      - amountCents: int (0..100000000000)
+//      - expectedDate: string (0..20, ISO date YYYY-MM-DD)
+//      - received: bool
+//      - createdBy: string (1..128, == auth uid on create, immutable)
+//      - createdAt: timestamp (immutable)
+//      - updatedAt: timestamp
+//
+// 10. Document: /app_config/android_release (app release metadata)
+//     Visibility: Direct document get only for authenticated users (list and all client writes denied; managed via Admin SDK / Console)
+//     Fields:
+//       - latestVersion: string - semantic version string (e.g., "1.2.0")
+//       - latestBuild: int - Android versionCode / build number
+//       - apkUrl: string - HTTPS download URL for the release APK
+//       - releaseNotes: string - human-readable changelog / release notes
+//       - forceUpdate: bool - whether clients must update before continuing
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Alias for authentication check
+    function isSignedIn() {
+      return isAuthenticated();
+    }
+
+    // Check if the authenticated user owns the user-keyed resource
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Verify UID hasn't been tampered with on create
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+             request.resource.data.uid == request.auth.uid;
+    }
+
+    // Ensure uid field is not modified on update
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+             request.resource.data.uid == resource.data.uid;
+    }
+
+    // Validate that all required fields exist on the incoming document
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Enforce strict schema (reject any extraneous/polluting fields)
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Verify that specified immutable fields were not modified on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate bounded string type and length
+    function isValidString(value, minLen, maxLen) {
+      return value is string &&
+             value.size() >= minLen &&
+             value.size() <= maxLen;
+    }
+
+    // Validate bounded non-negative monetary amount in cents (0 to 100,000,000,000)
+    function isValidCents(value) {
+      return value is int &&
+             value >= 0 &&
+             value <= 100000000000;
+    }
+
+    // Validate income frequency enum
+    function isValidIncomeFrequency(value) {
+      return value is string &&
+             value in ['monthly', 'weekly', 'variable'];
+    }
+
+    // Validate safe Firestore document ID (prevents path segment traversal in $(id))
+    function isValidDocId(id) {
+      return isValidString(id, 1, 128) &&
+             id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    // Validate invite code format (6..12 uppercase alphanumeric characters)
+    function isValidInviteCode(code) {
+      return isValidString(code, 6, 12) &&
+             code.matches('^[A-Z0-9]{6,12}$');
+    }
+
+    // Validate standard email format and RFC length bounds
+    function isValidEmail(email) {
+      return isValidString(email, 3, 254) &&
+             email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    // Verify role matches actual family ownership authority
+    function isValidRoleForFamily(role, familyOwnerId) {
+      return (role == 'owner' && familyOwnerId == request.auth.uid) ||
+             (role == 'member' && familyOwnerId != request.auth.uid);
+    }
+
+    // Verify caller is currently a member of the specified family (1 read)
+    function isFamilyMember(familyId) {
+      let family = get(/databases/$(database)/documents/families/$(familyId));
+      return isSignedIn() &&
+             family != null &&
+             request.auth.uid in family.data.memberIds;
+    }
+
+    // Verify caller is the owner of the specified family (1 read)
+    function isFamilyOwner(familyId) {
+      let family = get(/databases/$(database)/documents/families/$(familyId));
+      return isSignedIn() &&
+             family != null &&
+             family.data.ownerId == request.auth.uid;
+    }
+
+    // ===============================================================
+    // Domain Validators (Called on BOTH create and update)
+    // ===============================================================
+
+    function isValidUser(data, userId) {
+      return hasOnlyAllowedFields([
+               'uid',
+               'name',
+               'email',
+               'familyId',
+               'role',
+               'inviteCodeUsed',
+               'createdAt',
+               'updatedAt',
+               'profileCompleted',
+               'tutorialCompleted',
+               'photoBase64',
+               'deviceId',
+               'deviceName',
+               'incomeFrequency',
+               'incomeCents',
+               'whatsappPhone',
+               'workDaysPerPeriod',
+               'missedWorkDates'
+             ]) &&
+             hasRequiredFields([
+               'uid',
+               'name',
+               'email',
+               'familyId',
+               'role',
+               'inviteCodeUsed',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             isValidString(data.uid, 1, 128) &&
+             data.uid == userId &&
+             uidUnchanged() &&
+             isValidString(data.name, 1, 100) &&
+             isValidEmail(data.email) &&
+             isValidDocId(data.familyId) &&
+             data.role is string &&
+             data.role in ['owner', 'member'] &&
+             isValidString(data.inviteCodeUsed, 6, 12) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp &&
+             (!('profileCompleted' in data) || data.profileCompleted is bool) &&
+             (!('tutorialCompleted' in data) || data.tutorialCompleted is bool) &&
+             (!('photoBase64' in data) || (data.photoBase64 is string && data.photoBase64.size() <= 250000)) &&
+             (!('deviceId' in data) || (data.deviceId is string && data.deviceId.size() <= 128)) &&
+             (!('deviceName' in data) || (data.deviceName is string && data.deviceName.size() <= 100)) &&
+             (!('incomeFrequency' in data) || isValidIncomeFrequency(data.incomeFrequency)) &&
+             (!('incomeCents' in data) || isValidCents(data.incomeCents)) &&
+             (!('whatsappPhone' in data) || (data.whatsappPhone is string && data.whatsappPhone.size() <= 20)) &&
+             (!('workDaysPerPeriod' in data) || (data.workDaysPerPeriod is int && data.workDaysPerPeriod >= 0 && data.workDaysPerPeriod <= 31)) &&
+             (!('missedWorkDates' in data) || (data.missedWorkDates is list && data.missedWorkDates.size() <= 120));
+    }
+
+    function isValidUserFamilyMembership(data) {
+      let familyAfter = getAfter(/databases/$(database)/documents/families/$(data.familyId));
+      return familyAfter != null &&
+             request.auth.uid in familyAfter.data.memberIds &&
+             isValidRoleForFamily(data.role, familyAfter.data.ownerId);
+    }
+
+    function isValidUserDevice(data, userId, deviceId) {
+      return hasOnlyAllowedFields([
+               'deviceId',
+               'uid',
+               'familyId',
+               'deviceName',
+               'platform',
+               'fcmToken',
+               'notificationsEnabled',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'deviceId',
+               'uid',
+               'familyId',
+               'deviceName',
+               'platform',
+               'fcmToken',
+               'notificationsEnabled',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.deviceId == deviceId &&
+             isValidDocId(data.deviceId) &&
+             isValidString(data.uid, 1, 128) &&
+             data.uid == userId &&
+             uidUnchanged() &&
+             isValidDocId(data.familyId) &&
+             isValidString(data.deviceName, 1, 100) &&
+             data.platform is string &&
+             data.platform in ['web', 'android', 'ios', 'windows', 'macos', 'linux'] &&
+             isValidString(data.fcmToken, 0, 4096) &&
+             data.notificationsEnabled is bool &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidFamily(data) {
+      return hasOnlyAllowedFields([
+               'name',
+               'ownerId',
+               'inviteCode',
+               'memberIds',
+               'createdAt',
+               'updatedAt',
+               'setupCompleted',
+               'emergencyReserveMonthlyCents',
+               'groceryBudgetMonthlyCents',
+               'minWeeklyFreeCents'
+             ]) &&
+             hasRequiredFields([
+               'name',
+               'ownerId',
+               'inviteCode',
+               'memberIds',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             isValidString(data.name, 1, 100) &&
+             isValidString(data.ownerId, 1, 128) &&
+             isValidInviteCode(data.inviteCode) &&
+             data.memberIds is list &&
+             data.memberIds.size() >= 1 &&
+             data.memberIds.size() <= 50 &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp &&
+             (!('setupCompleted' in data) || data.setupCompleted is bool) &&
+             (!('emergencyReserveMonthlyCents' in data) || isValidCents(data.emergencyReserveMonthlyCents)) &&
+             (!('groceryBudgetMonthlyCents' in data) || isValidCents(data.groceryBudgetMonthlyCents)) &&
+             (!('minWeeklyFreeCents' in data) || isValidCents(data.minWeeklyFreeCents));
+    }
+
+    function isValidFamilyOwnerUpdate() {
+      return isSignedIn() &&
+             request.auth.uid == resource.data.ownerId &&
+             areImmutableFieldsUnchanged(['ownerId', 'inviteCode', 'createdAt']) &&
+             resource.data.ownerId in request.resource.data.memberIds;
+    }
+
+    function isValidFamilySelfJoin(familyId) {
+      let userAfter = getAfter(/databases/$(database)/documents/users/$(request.auth.uid));
+      return isSignedIn() &&
+             !(request.auth.uid in resource.data.memberIds) &&
+             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberIds', 'updatedAt']) &&
+             request.resource.data.memberIds.size() == resource.data.memberIds.size() + 1 &&
+             request.resource.data.memberIds.hasAll(resource.data.memberIds) &&
+             request.auth.uid in request.resource.data.memberIds &&
+             userAfter != null &&
+             userAfter.data.familyId == familyId &&
+             userAfter.data.inviteCodeUsed == resource.data.inviteCode;
+    }
+
+    function isValidFamilyMember(data, memberId) {
+      return hasOnlyAllowedFields([
+               'uid',
+               'name',
+               'email',
+               'role',
+               'joinedAt',
+               'photoBase64',
+               'deviceName',
+               'incomeFrequency',
+               'incomeCents',
+               'whatsappPhone',
+               'workDaysPerPeriod',
+               'missedWorkDates',
+               'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'uid',
+               'name',
+               'email',
+               'role',
+               'joinedAt'
+             ]) &&
+             isValidString(data.uid, 1, 128) &&
+             data.uid == memberId &&
+             uidUnchanged() &&
+             isValidString(data.name, 1, 100) &&
+             isValidEmail(data.email) &&
+             data.role is string &&
+             data.role in ['owner', 'member'] &&
+             data.joinedAt is timestamp &&
+             (!('photoBase64' in data) || (data.photoBase64 is string && data.photoBase64.size() <= 250000)) &&
+             (!('deviceName' in data) || (data.deviceName is string && data.deviceName.size() <= 100)) &&
+             (!('incomeFrequency' in data) || isValidIncomeFrequency(data.incomeFrequency)) &&
+             (!('incomeCents' in data) || isValidCents(data.incomeCents)) &&
+             (!('whatsappPhone' in data) || (data.whatsappPhone is string && data.whatsappPhone.size() <= 20)) &&
+             (!('workDaysPerPeriod' in data) || (data.workDaysPerPeriod is int && data.workDaysPerPeriod >= 0 && data.workDaysPerPeriod <= 31)) &&
+             (!('missedWorkDates' in data) || (data.missedWorkDates is list && data.missedWorkDates.size() <= 120)) &&
+             (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidFamilyMemberCreate(familyId, data) {
+      let familyAfter = getAfter(/databases/$(database)/documents/families/$(familyId));
+      return familyAfter != null &&
+             request.auth.uid in familyAfter.data.memberIds &&
+             isValidRoleForFamily(data.role, familyAfter.data.ownerId);
+    }
+
+    function isValidFamilyInvite(data, inviteCode) {
+      return hasOnlyAllowedFields([
+               'code',
+               'familyId',
+               'familyName',
+               'ownerId',
+               'createdAt'
+             ]) &&
+             hasRequiredFields([
+               'code',
+               'familyId',
+               'familyName',
+               'ownerId',
+               'createdAt'
+             ]) &&
+             data.code == inviteCode &&
+             isValidInviteCode(data.code) &&
+             isValidDocId(data.familyId) &&
+             isValidString(data.familyName, 1, 100) &&
+             isValidString(data.ownerId, 1, 128) &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidFamilyInviteCreate(inviteCode, data) {
+      let familyAfter = getAfter(/databases/$(database)/documents/families/$(data.familyId));
+      return familyAfter != null &&
+             familyAfter.data.ownerId == request.auth.uid &&
+             familyAfter.data.inviteCode == inviteCode;
+    }
+
+    // Assignee must be empty (shared) or a member of the family (1 read)
+    function isValidAssignee(familyId, assignee) {
+      let family = get(/databases/$(database)/documents/families/$(familyId));
+      return isValidString(assignee, 0, 128) &&
+             (assignee == '' || assignee in family.data.memberIds);
+    }
+
+    function isValidBill(data, familyId) {
+      return hasOnlyAllowedFields([
+               'name', 'category', 'amountCents', 'dueDay', 'assigneeUid',
+               'autoDeduct', 'paidWeek', 'createdBy', 'createdAt', 'updatedAt',
+               'isVariable', 'amountInputDay', 'paidMonths',
+               'isInstallment', 'totalDebtCents', 'downPaymentCents', 'paidInstallmentsCents',
+               'isGoal', 'goalMonths', 'invoiceOpenDay'
+             ]) &&
+             hasRequiredFields([
+               'name', 'category', 'amountCents', 'dueDay', 'assigneeUid',
+               'autoDeduct', 'paidWeek', 'createdBy', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidString(data.name, 1, 100) &&
+             data.category is string &&
+             data.category in ['rent', 'electricity', 'water', 'internet', 'gas', 'phone', 'condo', 'other'] &&
+             isValidCents(data.amountCents) &&
+             data.dueDay is int && data.dueDay >= 1 && data.dueDay <= 31 &&
+             isValidAssignee(familyId, data.assigneeUid) &&
+             data.autoDeduct is bool &&
+             (data.autoDeduct == false || data.assigneeUid != '') &&
+             data.paidWeek is int && data.paidWeek >= 0 && data.paidWeek <= 4 &&
+             isValidString(data.createdBy, 1, 128) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp &&
+             (!('isVariable' in data) || data.isVariable is bool) &&
+             (!('amountInputDay' in data) || (data.amountInputDay is int && data.amountInputDay >= 0 && data.amountInputDay <= 31)) &&
+             (!('isVariable' in data) || data.isVariable == false ||
+              (('amountInputDay' in data) && data.amountInputDay >= 1 && data.amountInputDay <= 31)) &&
+             (!('paidMonths' in data) || (data.paidMonths is list && data.paidMonths.size() <= 120)) &&
+             (!('isInstallment' in data) || data.isInstallment is bool) &&
+             (!('totalDebtCents' in data) || isValidCents(data.totalDebtCents)) &&
+             (!('downPaymentCents' in data) || isValidCents(data.downPaymentCents)) &&
+             (!('paidInstallmentsCents' in data) || isValidCents(data.paidInstallmentsCents)) &&
+             (!('isGoal' in data) || data.isGoal is bool) &&
+             (!('goalMonths' in data) || (data.goalMonths is int && data.goalMonths >= 0 && data.goalMonths <= 10)) &&
+             (!('invoiceOpenDay' in data) || (data.invoiceOpenDay is int && data.invoiceOpenDay >= 0 && data.invoiceOpenDay <= 31));
+    }
+
+    function isValidBox(data, familyId) {
+      return hasOnlyAllowedFields([
+               'name', 'iconKey', 'allocationCents', 'period', 'balanceCents',
+               'goalCents', 'assigneeUid', 'createdBy', 'createdAt', 'updatedAt',
+               'billId', 'isReplacement', 'intervalCount'
+             ]) &&
+             hasRequiredFields([
+               'name', 'iconKey', 'allocationCents', 'period', 'balanceCents',
+               'goalCents', 'assigneeUid', 'createdBy', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidString(data.name, 1, 100) &&
+             data.iconKey is string &&
+             data.iconKey in ['shield', 'cart', 'savings', 'beach', 'car', 'school', 'health', 'star'] &&
+             isValidCents(data.allocationCents) &&
+             data.period is string &&
+             data.period in ['monthly', 'weekly'] &&
+             isValidCents(data.balanceCents) &&
+             isValidCents(data.goalCents) &&
+             isValidAssignee(familyId, data.assigneeUid) &&
+             isValidString(data.createdBy, 1, 128) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp &&
+             (!('billId' in data) || (data.billId is string && data.billId.size() <= 128)) &&
+             (!('isReplacement' in data) || data.isReplacement is bool) &&
+             (!('intervalCount' in data) || (data.intervalCount is int && data.intervalCount >= 1 && data.intervalCount <= 24));
+    }
+
+    function isValidCard(data, familyId) {
+      return hasOnlyAllowedFields([
+               'name', 'last4', 'limitCents', 'closingDay', 'dueDay',
+               'currentInvoiceCents', 'subscriptions', 'assigneeUid',
+               'paidMonths', 'createdBy', 'createdAt', 'updatedAt',
+               'expiry', 'purchases'
+             ]) &&
+             hasRequiredFields([
+               'name', 'last4', 'limitCents', 'closingDay', 'dueDay',
+               'currentInvoiceCents', 'subscriptions', 'assigneeUid',
+               'paidMonths', 'createdBy', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidString(data.name, 1, 100) &&
+             isValidString(data.last4, 0, 4) &&
+             isValidCents(data.limitCents) &&
+             data.closingDay is int && data.closingDay >= 1 && data.closingDay <= 31 &&
+             data.dueDay is int && data.dueDay >= 1 && data.dueDay <= 31 &&
+             isValidCents(data.currentInvoiceCents) &&
+             data.subscriptions is list && data.subscriptions.size() <= 50 &&
+             isValidAssignee(familyId, data.assigneeUid) &&
+             data.paidMonths is list && data.paidMonths.size() <= 120 &&
+             isValidString(data.createdBy, 1, 128) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp &&
+             (!('expiry' in data) || (data.expiry is string && data.expiry.size() <= 10)) &&
+             (!('purchases' in data) || (data.purchases is list && data.purchases.size() <= 100));
+    }
+
+    function isValidIncome(data, familyId) {
+      let family = get(/databases/$(database)/documents/families/$(familyId));
+      return hasOnlyAllowedFields([
+               'uid', 'title', 'amountCents', 'expectedDate',
+               'received', 'createdBy', 'createdAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields([
+               'uid', 'title', 'amountCents', 'expectedDate',
+               'received', 'createdBy', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidString(data.uid, 1, 128) &&
+             family != null &&
+             data.uid in family.data.memberIds &&
+             isValidString(data.title, 1, 100) &&
+             isValidCents(data.amountCents) &&
+             isValidString(data.expectedDate, 0, 20) &&
+             data.received is bool &&
+             isValidString(data.createdBy, 1, 128) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // 1. Private User Profile (PII protected; strictly owner-only get; never listable)
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidUser(request.resource.data, userId) &&
+                       isValidUserFamilyMembership(request.resource.data);
+
+      allow update: if isOwner(userId) &&
+                       uidNotModified() &&
+                       isValidUser(request.resource.data, userId) &&
+                       areImmutableFieldsUnchanged(['uid', 'createdAt']) &&
+                       (
+                         (request.resource.data.familyId == resource.data.familyId &&
+                          areImmutableFieldsUnchanged(['role', 'inviteCodeUsed'])) ||
+                         (request.resource.data.familyId != resource.data.familyId &&
+                          isValidUserFamilyMembership(request.resource.data))
+                       );
+
+      allow delete: if false;
+
+      // 2. Registered User Devices (Private to owner; linked to UID for future FCM notifications)
+      match /devices/{deviceId} {
+        allow get, list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidUserDevice(request.resource.data, userId, deviceId);
+
+        allow update: if isOwner(userId) &&
+                         uidNotModified() &&
+                         isValidUserDevice(request.resource.data, userId, deviceId) &&
+                         areImmutableFieldsUnchanged(['deviceId', 'uid', 'createdAt']);
+
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    // 3. Family Workspace Document
+    match /families/{familyId} {
+      allow get, list: if isSignedIn() &&
+                          request.auth.uid in resource.data.memberIds;
+
+      allow create: if isSignedIn() &&
+                       isValidFamily(request.resource.data) &&
+                       request.resource.data.ownerId == request.auth.uid &&
+                       request.resource.data.memberIds.size() == 1 &&
+                       request.resource.data.memberIds[0] == request.auth.uid &&
+                       existsAfter(/databases/$(database)/documents/family_invites/$(request.resource.data.inviteCode));
+
+      allow update: if isValidFamily(request.resource.data) &&
+                       (isValidFamilyOwnerUpdate() || isValidFamilySelfJoin(familyId));
+
+      allow delete: if false;
+
+      // 4. Family Member Roster Subcollection
+      match /members/{memberId} {
+        allow get, list: if isFamilyMember(familyId);
+
+        allow create: if (isOwner(memberId) &&
+                          isValidFamilyMember(request.resource.data, memberId) &&
+                          isValidFamilyMemberCreate(familyId, request.resource.data)) ||
+                         (isSignedIn() &&
+                          memberId.matches('^test_[a-zA-Z0-9_-]+$') &&
+                          isFamilyOwner(familyId) &&
+                          hasOnlyAllowedFields([
+                            'uid',
+                            'name',
+                            'email',
+                            'role',
+                            'joinedAt',
+                            'photoBase64',
+                            'deviceName',
+                            'incomeFrequency',
+                            'incomeCents',
+                            'whatsappPhone',
+                            'workDaysPerPeriod',
+                            'missedWorkDates',
+                            'updatedAt'
+                          ]) &&
+                          request.resource.data.uid == memberId &&
+                          request.resource.data.role == 'member' &&
+                          isValidString(request.resource.data.name, 1, 100) &&
+                          isValidEmail(request.resource.data.email) &&
+                          request.resource.data.joinedAt is timestamp &&
+                          (!('photoBase64' in request.resource.data) || (request.resource.data.photoBase64 is string && request.resource.data.photoBase64.size() <= 250000)) &&
+                          (!('deviceName' in request.resource.data) || (request.resource.data.deviceName is string && request.resource.data.deviceName.size() <= 100)) &&
+                          (!('incomeFrequency' in request.resource.data) || isValidIncomeFrequency(request.resource.data.incomeFrequency)) &&
+                          (!('incomeCents' in request.resource.data) || isValidCents(request.resource.data.incomeCents)) &&
+                          (!('whatsappPhone' in request.resource.data) || (request.resource.data.whatsappPhone is string && request.resource.data.whatsappPhone.size() <= 20)) &&
+                          (!('workDaysPerPeriod' in request.resource.data) || (request.resource.data.workDaysPerPeriod is int && request.resource.data.workDaysPerPeriod >= 0 && request.resource.data.workDaysPerPeriod <= 31)) &&
+                          (!('missedWorkDates' in request.resource.data) || (request.resource.data.missedWorkDates is list && request.resource.data.missedWorkDates.size() <= 120)) &&
+                          (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt is timestamp));
+
+        allow update: if isOwner(memberId) &&
+                         uidNotModified() &&
+                         isFamilyMember(familyId) &&
+                         isValidFamilyMember(request.resource.data, memberId) &&
+                         areImmutableFieldsUnchanged(['uid', 'role', 'joinedAt']);
+
+        allow delete: if isSignedIn() &&
+                         memberId.matches('^test_[a-zA-Z0-9_-]+$') &&
+                         isFamilyOwner(familyId);
+      }
+
+      // Family Bills
+      match /bills/{billId} {
+        allow get, list: if isFamilyMember(familyId);
+
+        allow create: if isFamilyMember(familyId) &&
+                         request.resource.data.createdBy == request.auth.uid &&
+                         isValidBill(request.resource.data, familyId);
+
+        allow update: if isFamilyMember(familyId) &&
+                         isValidBill(request.resource.data, familyId) &&
+                         areImmutableFieldsUnchanged(['createdBy', 'createdAt']);
+
+        allow delete: if isFamilyMember(familyId);
+      }
+
+      // Family Boxes (caixinhas)
+      match /boxes/{boxId} {
+        allow get, list: if isFamilyMember(familyId);
+
+        allow create: if isFamilyMember(familyId) &&
+                         request.resource.data.createdBy == request.auth.uid &&
+                         isValidBox(request.resource.data, familyId);
+
+        allow update: if isFamilyMember(familyId) &&
+                         isValidBox(request.resource.data, familyId) &&
+                         areImmutableFieldsUnchanged(['createdBy', 'createdAt']);
+
+        allow delete: if isFamilyMember(familyId);
+      }
+
+      // Family Credit Cards
+      match /cards/{cardId} {
+        allow get, list: if isFamilyMember(familyId);
+
+        allow create: if isFamilyMember(familyId) &&
+                         request.resource.data.createdBy == request.auth.uid &&
+                         isValidCard(request.resource.data, familyId);
+
+        allow update: if isFamilyMember(familyId) &&
+                         isValidCard(request.resource.data, familyId) &&
+                         areImmutableFieldsUnchanged(['createdBy', 'createdAt']);
+
+        allow delete: if isFamilyMember(familyId);
+      }
+
+      // Family Variable-Income Entries
+      match /incomes/{incomeId} {
+        allow get, list: if isFamilyMember(familyId);
+
+        allow create: if isFamilyMember(familyId) &&
+                         request.resource.data.createdBy == request.auth.uid &&
+                         isValidIncome(request.resource.data, familyId);
+
+        allow update: if isFamilyMember(familyId) &&
+                         isValidIncome(request.resource.data, familyId) &&
+                         areImmutableFieldsUnchanged(['createdBy', 'createdAt']);
+
+        allow delete: if isFamilyMember(familyId);
+      }
+    }
+
+    // 5. Secret Family Invite Code Lookup (single-code get only; never enumerable)
+    match /family_invites/{inviteCode} {
+      allow get: if isSignedIn();
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       request.resource.data.ownerId == request.auth.uid &&
+                       isValidFamilyInvite(request.resource.data, inviteCode) &&
+                       isValidFamilyInviteCreate(inviteCode, request.resource.data);
+
+      allow update: if isSignedIn() &&
+                       request.auth.uid == resource.data.ownerId &&
+                       isValidFamilyInvite(request.resource.data, inviteCode) &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['familyName']);
+
+      allow delete: if false;
+    }
+
+    // 6. App Release Metadata (read-only single-doc get for signed-in users; managed out-of-band)
+    match /app_config/android_release {
+      allow get: if isSignedIn();
+      allow list, create, update, delete: if false;
+    }
+
+    // 7. Default Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

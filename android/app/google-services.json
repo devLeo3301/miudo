@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "525102024670",
+    "project_id": "miudo-financas-app",
+    "storage_bucket": "miudo-financas-app.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:525102024670:android:f95afb90bc4ad25d14ff4f",
+        "android_client_info": {
+          "package_name": "dev.leonard.miudo"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBbLjfR2qGSeVDwXFvDbuZDwaB6p_m7bno"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -1,0 +1,8 @@
+{
+  "name": "miudo-whatsapp-bot",
+  "version": "1.0.0",
+  "description": "Free Vercel serverless webhook for Miudo WhatsApp AI Assistant (Firestore + Groq)",
+  "dependencies": {
+    "firebase-admin": "^13.0.0"
+  }
+}
