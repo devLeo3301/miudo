@@ -12,6 +12,7 @@ import 'screens/onboarding_screen.dart';
 import 'services/app_lock_service.dart';
 import 'services/auth_family_service.dart';
 import 'services/notification_service.dart';
+import 'services/plan_snapshot_service.dart';
 import 'services/planning_service.dart';
 import 'theme/miudo_theme.dart';
 import 'theme/theme_controller.dart';
@@ -42,12 +43,14 @@ class MiudoApp extends StatefulWidget {
     required this.planning,
     this.themeController,
     this.lockService,
+    this.planLoader,
   });
 
   final AuthFamilyRepository repository;
   final PlanningRepository planning;
   final ThemeController? themeController;
   final AppLockRepository? lockService;
+  final PlanSnapshotLoader? planLoader;
 
   @override
   State<MiudoApp> createState() => _MiudoAppState();
@@ -90,6 +93,7 @@ class _MiudoAppState extends State<MiudoApp> {
               repository: widget.repository,
               planning: widget.planning,
               themeController: _themeController,
+              planLoader: widget.planLoader,
             ),
           ),
         );
@@ -104,11 +108,13 @@ class AuthGate extends StatefulWidget {
     required this.repository,
     required this.planning,
     required this.themeController,
+    this.planLoader,
   });
 
   final AuthFamilyRepository repository;
   final PlanningRepository planning;
   final ThemeController themeController;
+  final PlanSnapshotLoader? planLoader;
 
   @override
   State<AuthGate> createState() => _AuthGateState();
@@ -255,6 +261,7 @@ class _AuthGateState extends State<AuthGate> {
                       themeController: widget.themeController,
                       profile: profile,
                       family: family,
+                      planLoader: widget.planLoader,
                     );
                   },
                 );

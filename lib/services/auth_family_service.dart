@@ -70,6 +70,8 @@ abstract class AuthFamilyRepository {
     String? updatedName,
     String whatsappPhone = '',
     int workDaysPerPeriod = 0,
+    int paydayOfWeek = 0,
+    int paydayOfMonth = 0,
   });
 
   Future<void> toggleMissedWorkDate({
@@ -90,6 +92,17 @@ abstract class AuthFamilyRepository {
     required String familyId,
     required String inviteCode,
     required String newName,
+  });
+
+  Future<void> updateFamilySplit({
+    required String familyId,
+    required String splitMode,
+    required Map<String, int> memberSplitPercents,
+  });
+
+  Future<void> updateNextMonthReservePercent({
+    required String familyId,
+    required int percent,
   });
 
   Future<void> signOut();
@@ -484,6 +497,8 @@ class AuthFamilyService implements AuthFamilyRepository {
     String? updatedName,
     String whatsappPhone = '',
     int workDaysPerPeriod = 0,
+    int paydayOfWeek = 0,
+    int paydayOfMonth = 0,
   }) async {
     final cleanDeviceName = deviceName.trim();
     if (cleanDeviceName.isEmpty || cleanDeviceName.length > 100) {
@@ -534,6 +549,8 @@ class AuthFamilyService implements AuthFamilyRepository {
     final cleanWhatsapp =
         whatsappPhone.replaceAll(RegExp(r'[^0-9]'), '');
     final cleanWorkDays = workDaysPerPeriod.clamp(0, 31);
+    final cleanPaydayWeek = paydayOfWeek.clamp(0, 7);
+    final cleanPaydayMonth = paydayOfMonth.clamp(0, 31);
     batch.update(userRef, <String, dynamic>{
       'name': cleanName,
       'profileCompleted': true,
@@ -544,6 +561,8 @@ class AuthFamilyService implements AuthFamilyRepository {
       'incomeFrequency': incomeFrequency.key,
       'incomeCents': incomeCents,
       'workDaysPerPeriod': cleanWorkDays,
+      'paydayOfWeek': cleanPaydayWeek,
+      'paydayOfMonth': cleanPaydayMonth,
       'updatedAt': now,
     });
 
@@ -575,6 +594,8 @@ class AuthFamilyService implements AuthFamilyRepository {
       'incomeFrequency': incomeFrequency.key,
       'incomeCents': incomeCents,
       'workDaysPerPeriod': cleanWorkDays,
+      'paydayOfWeek': cleanPaydayWeek,
+      'paydayOfMonth': cleanPaydayMonth,
       'updatedAt': now,
     });
 
@@ -690,6 +711,38 @@ class AuthFamilyService implements AuthFamilyRepository {
 
     try {
       await batch.commit();
+    } on FirebaseException catch (e) {
+      throw AuthFamilyException(_translateFirestoreError(e));
+    }
+  }
+
+  @override
+  Future<void> updateFamilySplit({
+    required String familyId,
+    required String splitMode,
+    required Map<String, int> memberSplitPercents,
+  }) async {
+    try {
+      await _familiesRef.doc(familyId).update(<String, dynamic>{
+        'splitMode': splitMode,
+        'memberSplitPercents': memberSplitPercents,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } on FirebaseException catch (e) {
+      throw AuthFamilyException(_translateFirestoreError(e));
+    }
+  }
+
+  @override
+  Future<void> updateNextMonthReservePercent({
+    required String familyId,
+    required int percent,
+  }) async {
+    try {
+      await _familiesRef.doc(familyId).update(<String, dynamic>{
+        'nextMonthReservePercent': percent.clamp(0, 100),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
     } on FirebaseException catch (e) {
       throw AuthFamilyException(_translateFirestoreError(e));
     }

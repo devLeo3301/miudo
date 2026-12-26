@@ -293,3 +293,7 @@ exports.whatsappWebhook = onRequest(
     return res.sendStatus(405);
   }
 );
+
+const { sendBotMessage, closeBotTicket } = require("./ai_chat");
+exports.sendBotMessage = sendBotMessage;
+exports.closeBotTicket = closeBotTicket;

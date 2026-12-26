@@ -73,6 +73,107 @@ class _BoxesTabState extends State<BoxesTab> {
     }
   }
 
+  Future<void> _openExpenseAction(SavingBox box) async {
+    final amountController = TextEditingController();
+    final descController = TextEditingController();
+    String? error;
+    var saving = false;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+          title: Text(
+            'Informar gasto em ${box.name}',
+            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Saldo atual: ${CurrencyUtils.formatCents(box.balanceCents)}. O gasto será descontado e salvo para análise do Miu.',
+                style: TextStyle(fontSize: 13, color: mutedOf(context)),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: amountController,
+                autofocus: true,
+                keyboardType: TextInputType.number,
+                inputFormatters: [BrlCurrencyInputFormatter()],
+                style: const TextStyle(fontWeight: FontWeight.w800),
+                decoration: InputDecoration(
+                  labelText: 'Valor gasto',
+                  prefixText: 'R\$ ',
+                  errorText: error,
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: descController,
+                textCapitalization: TextCapitalization.sentences,
+                decoration: const InputDecoration(
+                  labelText: 'Com o que foi gasto? (opcional)',
+                  hintText: 'Ex.: mercado, remédio, conserto...',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: saving ? null : () => Navigator.of(dialogContext).pop(),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: saving
+                  ? null
+                  : () async {
+                      final cents = int.tryParse(
+                            amountController.text.replaceAll(
+                              RegExp(r'[^0-9]'),
+                              '',
+                            ),
+                          ) ??
+                          0;
+                      if (cents <= 0) {
+                        setDialogState(
+                          () => error = 'Informe um valor maior que zero.',
+                        );
+                        return;
+                      }
+                      setDialogState(() {
+                        saving = true;
+                        error = null;
+                      });
+                      try {
+                        await widget.planning.recordBoxExpense(
+                          familyId: widget.familyId,
+                          box: box,
+                          amountCents: cents,
+                          description: descController.text,
+                          uid: widget.uid,
+                        );
+                        if (dialogContext.mounted) {
+                          Navigator.of(dialogContext).pop();
+                        }
+                      } on AuthFamilyException catch (e) {
+                        setDialogState(() {
+                          saving = false;
+                          error = e.message;
+                        });
+                      }
+                    },
+              child: const Text('Registrar gasto'),
+            ),
+          ],
+        ),
+      ),
+    );
+    amountController.dispose();
+    descController.dispose();
+  }
+
   Future<void> _openBalanceAction({
     required SavingBox box,
     required bool isAdd,
@@ -299,6 +400,9 @@ class _BoxesTabState extends State<BoxesTab> {
                           box: generalBoxes[i],
                           isAdd: false,
                         ),
+                        onRecordExpense: () => _openExpenseAction(
+                          generalBoxes[i],
+                        ),
                       ),
                     ],
                   ],
@@ -336,6 +440,9 @@ class _BoxesTabState extends State<BoxesTab> {
                           box: replacementBoxes[i],
                           isAdd: false,
                         ),
+                        onRecordExpense: () => _openExpenseAction(
+                          replacementBoxes[i],
+                        ),
                       ),
                     ],
                   ],
@@ -371,6 +478,9 @@ class _BoxesTabState extends State<BoxesTab> {
                         onSetBalance: () => _openBalanceAction(
                           box: billBoxes[i],
                           isAdd: false,
+                        ),
+                        onRecordExpense: () => _openExpenseAction(
+                          billBoxes[i],
                         ),
                       ),
                     ],
@@ -428,6 +538,7 @@ class _BoxRow extends StatelessWidget {
     required this.onTap,
     required this.onAddAmount,
     required this.onSetBalance,
+    this.onRecordExpense,
   });
 
   final SavingBox box;
@@ -435,6 +546,7 @@ class _BoxRow extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback onAddAmount;
   final VoidCallback onSetBalance;
+  final VoidCallback? onRecordExpense;
 
   @override
   Widget build(BuildContext context) {
@@ -525,6 +637,15 @@ class _BoxRow extends StatelessWidget {
                   highlighted: false,
                   onTap: onSetBalance,
                 ),
+                if (onRecordExpense != null) ...[
+                  const SizedBox(width: 4),
+                  _CompactIconAction(
+                    icon: Icons.remove_rounded,
+                    tooltip: 'Informar gasto',
+                    highlighted: false,
+                    onTap: onRecordExpense!,
+                  ),
+                ],
               ],
             ),
             if (progress != null) ...[
@@ -537,6 +658,22 @@ class _BoxRow extends StatelessWidget {
                   backgroundColor: borderOf(context),
                 ),
               ),
+              if (box.estimatedPeriodsToGoal != null) ...[
+                const SizedBox(height: 6),
+                Text(
+                  box.estimatedPeriodsToGoal == 0
+                      ? 'Meta atingida!'
+                      : 'Previsão: ~${box.estimatedPeriodsToGoal} ${box.period == IncomeFrequency.weekly ? (box.estimatedPeriodsToGoal == 1 ? 'semana' : 'semanas') : (box.estimatedPeriodsToGoal == 1 ? 'mês' : 'meses')}',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: box.estimatedPeriodsToGoal == 0
+                        ? positiveColorOf(context)
+                        : muted,
+                    fontFeatures: kTabularFigures,
+                  ),
+                ),
+              ],
             ],
           ],
         ),

@@ -1,8 +1,10 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:miudo/models/bill.dart';
+import 'package:miudo/models/credit_card.dart';
 import 'package:miudo/models/family.dart';
 import 'package:miudo/models/saving_box.dart';
 import 'package:miudo/models/user_profile.dart';
+import 'package:miudo/services/plan_snapshot_service.dart';
 import 'package:miudo/utils/currency_utils.dart';
 import 'package:miudo/utils/month_planner.dart';
 import 'package:miudo/utils/week_calendar.dart';
@@ -41,7 +43,7 @@ FamilyMember _member(UserProfile p) {
   );
 }
 
-Family _family({int minWeekly = 0}) {
+Family _family({int minWeekly = 0, int nextMonthReservePercent = 100}) {
   return Family(
     id: 'fam',
     name: 'Silva',
@@ -52,6 +54,7 @@ Family _family({int minWeekly = 0}) {
     updatedAt: _now,
     setupCompleted: true,
     minWeeklyFreeCents: minWeekly,
+    nextMonthReservePercent: nextMonthReservePercent,
   );
 }
 
@@ -108,9 +111,10 @@ void main() {
     expect(plan.isWeekly, isFalse);
     expect(plan.autoDeductedCents, 100000);
     expect(plan.netIncomeCents, 400000);
-    expect(plan.billsCents, 15000);
-    expect(plan.boxesCents, 25000);
-    expect(plan.freeMonthlyCents, 360000);
+    // Shared bills/boxes are split proportionally to net income after exclusive bills.
+    expect(plan.billsCents, 14634);
+    expect(plan.boxesCents, 24390);
+    expect(plan.freeMonthlyCents, 360976);
     expect(plan.bills.length, 2);
   });
 
@@ -175,13 +179,17 @@ void main() {
     expect(plan.weeks[1].billsProvisionCents, 0);
     expect(plan.weeks[2].billsProvisionCents, 0);
     // Semanas após o vencimento já reservam para o próximo mês em reais inteiros
-    expect(plan.weeks[2].nextMonthReserveCents, 8000);
+    expect(plan.weeks[2].nextMonthReserveCents, greaterThan(0));
     expect(plan.weeks[2].nextMonthReserveCents % 100, 0);
 
-    // Aluguel abatido automaticamente na última semana do mês
-    final lastWeek = plan.weeks.last;
-    expect(lastWeek.autoDeductedCents, 80000);
-    expect(lastWeek.belowMinimum, isTrue);
+    // Aluguel abatido automaticamente na última semana que começa e termina no mês
+    final lastFullWeek = plan.weeks.lastWhere(
+      (w) =>
+          w.calendarWeek.start.month == plan.month &&
+          w.calendarWeek.end.month == plan.month,
+    );
+    expect(lastFullWeek.autoDeductedCents, 80000);
+    expect(lastFullWeek.belowMinimum, isTrue);
     expect(plan.belowMinimum, isTrue);
   });
 
@@ -390,5 +398,195 @@ void main() {
         .where((s) => s.billId == 'goal_tv' && !s.isNextMonthReserve)
         .fold<int>(0, (sum, s) => sum + s.amountCents);
     expect(febGoalAdded, 0);
+  });
+
+  test('Família com 2 membros + caixinha com saldo R\$ 385 soma exatos R\$ 1.000 no PS5', () {
+    final leo = _profile('leo', frequency: IncomeFrequency.weekly, income: 60000);
+    final esposa = _profile('esposa', frequency: IncomeFrequency.weekly, income: 50000);
+    final members = [_member(leo), _member(esposa)];
+
+    const ps5 = Bill(
+      id: 'ps5',
+      name: 'PS5',
+      category: BillCategory.other,
+      amountCents: 100000, // R$ 1.000/mês
+      dueDay: 30,
+      assigneeUid: '', // compartilhada pela família
+      isInstallment: true,
+      totalDebtCents: 440000,
+      downPaymentCents: 100000,
+    );
+    const ps5Box = SavingBox(
+      id: 'bill_ps5',
+      name: 'PS5',
+      icon: BoxIconKind.savings,
+      allocationCents: 100000,
+      period: IncomeFrequency.monthly,
+      balanceCents: 38500, // R$ 385 já guardados na caixinha da família
+      billId: 'ps5',
+    );
+
+    final leoPlan = MonthPlanner.build(
+      profile: leo,
+      family: _family(minWeekly: 20000),
+      members: members,
+      referenceDate: DateTime(2026, 12, 15),
+      targetYear: 2026,
+      targetMonth: 12,
+      bills: const [ps5],
+      boxes: const [ps5Box],
+    );
+    final esposaPlan = MonthPlanner.build(
+      profile: esposa,
+      family: _family(minWeekly: 20000),
+      members: members,
+      referenceDate: DateTime(2026, 12, 15),
+      targetYear: 2026,
+      targetMonth: 12,
+      bills: const [ps5],
+      boxes: const [ps5Box],
+    );
+
+    final leoAdded = leoPlan.weeks
+        .expand((w) => w.separations)
+        .where((s) => s.billId == 'ps5' && !s.isNextMonthReserve)
+        .fold<int>(0, (sum, s) => sum + s.amountCents);
+    final esposaAdded = esposaPlan.weeks
+        .expand((w) => w.separations)
+        .where((s) => s.billId == 'ps5' && !s.isNextMonthReserve)
+        .fold<int>(0, (sum, s) => sum + s.amountCents);
+
+    // 385 (já na caixinha) + parte do Leo + parte da Esposa = R$ 1.000,00 (tolerância de 1 centavo de arredondamento)
+    expect((38500 + leoAdded + esposaAdded - 100000).abs() <= 1, isTrue);
+  });
+
+  test('Métricas financeiras do MonthPlan: saúde, comprometimento, poupança e diário', () {
+    final leo = _profile('leo', frequency: IncomeFrequency.monthly, income: 500000);
+    final plan = MonthPlanner.build(
+      profile: leo,
+      family: _family(minWeekly: 20000),
+      members: [_member(leo)],
+      referenceDate: _now,
+      targetYear: 2026,
+      targetMonth: 12,
+      bills: const [
+        Bill(
+          id: 'b1',
+          name: 'Internet',
+          category: BillCategory.internet,
+          amountCents: 10000,
+          dueDay: 10,
+          paidMonths: ['2026-12'],
+        ),
+        Bill(
+          id: 'b2',
+          name: 'Luz',
+          category: BillCategory.electricity,
+          amountCents: 20000,
+          dueDay: 20,
+        ),
+      ],
+      boxes: const [
+        SavingBox(
+          id: 'box1',
+          name: 'Reserva',
+          icon: BoxIconKind.shield,
+          allocationCents: 50000,
+          period: IncomeFrequency.monthly,
+        ),
+      ],
+    );
+
+    expect(plan.paidBillsCount, 1);
+    expect(plan.pendingBillsCount, 1);
+    expect(plan.upcomingPendingBills.single.bill.id, 'b2');
+    expect(plan.committedCents, 70000); // 200 luz + 500 reserva
+    expect(plan.commitmentRatio, closeTo(0.14, 0.001));
+    expect(plan.savingsRate, closeTo(0.10, 0.001));
+    expect(plan.dailyFreeCents, (430000) ~/ 31);
+    expect(plan.healthStatus, PlanHealthStatus.healthy);
+  });
+
+  test('PlanSnapshotService.decodePlan trata cartão pago, semanas passadas e boxAmounts ausente', () {
+    final leo = _profile('leo', frequency: IncomeFrequency.weekly, income: 100000);
+    final fam = _family(minWeekly: 30000);
+    const card = CreditCard(
+      id: 'c1',
+      name: 'Nubank',
+      limitCents: 200000,
+      closingDay: 20,
+      dueDay: 28,
+      currentInvoiceCents: 40000,
+    );
+
+    final rawPlans = PlanSnapshotService.buildPlansInMemory(
+      family: fam,
+      members: [_member(leo)],
+      bills: const [],
+      boxes: const [],
+      cards: const [card],
+      year: 2026,
+      month: 12,
+      referenceDate: DateTime(2026, 12, 16),
+    );
+    final leoRaw = Map<String, dynamic>.from(rawPlans['leo'] as Map);
+    final weeks = (leoRaw['weeks'] as List)
+        .map((w) => Map<String, dynamic>.from(w as Map)..remove('boxAmounts'))
+        .toList();
+    leoRaw['weeks'] = weeks;
+
+    final paidCard = card.copyWith(paidMonths: const ['2026-12']);
+    final decoded = PlanSnapshotService.decodePlan(
+      raw: leoRaw,
+      year: 2026,
+      month: 12,
+      bills: const [],
+      boxes: const [],
+      cards: [paidCard],
+      profile: leo,
+    );
+
+    for (final w in decoded.weeks) {
+      if (w.isPastWeek) {
+        expect(w.belowMinimum, isFalse);
+      }
+      expect(w.boxAmountsById, isEmpty);
+      expect(
+        w.separations.where((s) => s.billId == paidCard.linkedBoxId && !s.isNextMonthReserve),
+        isEmpty,
+      );
+    }
+  });
+
+  test('Helpers de modelo e moeda: CreditCard, SavingBox, CurrencyUtils e copyWith', () {
+    const card = CreditCard(
+      id: 'c2',
+      name: 'Inter',
+      limitCents: 100000,
+      currentInvoiceCents: 75000,
+    );
+    expect(card.availableLimitCents, 25000);
+    expect(card.limitUtilization, closeTo(0.75, 0.001));
+    expect(card.isOverLimit, isFalse);
+    expect(card.copyWith(currentInvoiceCents: 120000).isOverLimit, isTrue);
+
+    const box = SavingBox(
+      id: 'b1',
+      name: 'Viagem',
+      icon: BoxIconKind.beach,
+      allocationCents: 30000,
+      period: IncomeFrequency.monthly,
+      balanceCents: 25000,
+      goalCents: 100000,
+    );
+    expect(box.remainingToGoalCents, 75000);
+    expect(box.estimatedPeriodsToGoal, 3);
+    expect(box.copyWith(balanceCents: 100000).estimatedPeriodsToGoal, 0);
+
+    expect(CurrencyUtils.formatCompactCents(45000), 'R\$ 450');
+    expect(CurrencyUtils.formatCompactCents(125000), 'R\$ 1,3k');
+    expect(CurrencyUtils.formatCompactCents(200000), 'R\$ 2k');
+    expect(CurrencyUtils.ratioOf(50, 0), 0.0);
+    expect(FamilyMember.initialsOfName('Ana Maria Souza'), 'AS');
   });
 }

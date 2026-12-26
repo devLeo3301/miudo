@@ -49,6 +49,7 @@ class Bill {
     this.downPaymentCents = 0,
     this.paidInstallmentsCents = 0,
     this.paidMonths = const <String>[],
+    this.monthlyAmounts = const <String, int>{},
     this.createdBy = '',
   });
 
@@ -90,7 +91,28 @@ class Bill {
 
   /// Month keys (`YYYY-MM`) in which this bill has already been paid.
   final List<String> paidMonths;
+
+  /// Historical confirmed amounts by month (`YYYY-MM -> amountCents`) for variable bills.
+  final Map<String, int> monthlyAmounts;
   final String createdBy;
+
+  /// Average of the last [maxMonths] positive historical amounts for variable bills.
+  /// Falls back to [amountCents] when no history exists yet.
+  int averageVariableAmountCents({int maxMonths = 6}) {
+    if (!isVariable || monthlyAmounts.isEmpty) {
+      return max(0, amountCents);
+    }
+    final keys = monthlyAmounts.keys
+        .where((k) => (monthlyAmounts[k] ?? 0) > 0)
+        .toList()
+      ..sort((a, b) => b.compareTo(a));
+    if (keys.isEmpty) {
+      return max(0, amountCents);
+    }
+    final sample = keys.take(maxMonths).toList();
+    final sum = sample.fold<int>(0, (acc, k) => acc + monthlyAmounts[k]!);
+    return (sum / sample.length).round();
+  }
 
   static String monthKey(int year, int month) =>
       '$year-${month.toString().padLeft(2, '0')}';
@@ -124,9 +146,9 @@ class Bill {
   /// Effective amount due in the current month (capped by remaining debt on final parcel).
   int get effectiveMonthlyAmountCents {
     if (!isInstallment && !isGoal) {
-      return amountCents;
+      return max(0, amountCents);
     }
-    return min(amountCents, remainingDebtCents);
+    return min(max(0, amountCents), remainingDebtCents);
   }
 
   /// Whether there is still another installment/month after this month's payment.
@@ -165,35 +187,99 @@ class Bill {
     return candidate(now.year, now.month + 1);
   }
 
+  Bill copyWith({
+    String? id,
+    String? name,
+    BillCategory? category,
+    int? amountCents,
+    int? dueDay,
+    int? invoiceOpenDay,
+    String? assigneeUid,
+    bool? autoDeduct,
+    int? paidWeek,
+    bool? isVariable,
+    int? amountInputDay,
+    bool? isInstallment,
+    bool? isGoal,
+    int? goalMonths,
+    int? totalDebtCents,
+    int? downPaymentCents,
+    int? paidInstallmentsCents,
+    List<String>? paidMonths,
+    Map<String, int>? monthlyAmounts,
+    String? createdBy,
+  }) {
+    return Bill(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      category: category ?? this.category,
+      amountCents: amountCents ?? this.amountCents,
+      dueDay: dueDay ?? this.dueDay,
+      invoiceOpenDay: invoiceOpenDay ?? this.invoiceOpenDay,
+      assigneeUid: assigneeUid ?? this.assigneeUid,
+      autoDeduct: autoDeduct ?? this.autoDeduct,
+      paidWeek: paidWeek ?? this.paidWeek,
+      isVariable: isVariable ?? this.isVariable,
+      amountInputDay: amountInputDay ?? this.amountInputDay,
+      isInstallment: isInstallment ?? this.isInstallment,
+      isGoal: isGoal ?? this.isGoal,
+      goalMonths: goalMonths ?? this.goalMonths,
+      totalDebtCents: totalDebtCents ?? this.totalDebtCents,
+      downPaymentCents: downPaymentCents ?? this.downPaymentCents,
+      paidInstallmentsCents:
+          paidInstallmentsCents ?? this.paidInstallmentsCents,
+      paidMonths: paidMonths ?? this.paidMonths,
+      monthlyAmounts: monthlyAmounts ?? this.monthlyAmounts,
+      createdBy: createdBy ?? this.createdBy,
+    );
+  }
+
   Map<String, dynamic> toWriteMap() => <String, dynamic>{
-        'name': name,
-        'category': category.key,
-        'amountCents': amountCents,
-        'dueDay': dueDay,
-        'invoiceOpenDay': invoiceOpenDay,
-        'assigneeUid': assigneeUid,
-        'autoDeduct': autoDeduct,
-        'paidWeek': paidWeek,
-        'isVariable': isVariable,
-        'amountInputDay': isVariable ? amountInputDay : 0,
-        'isInstallment': isInstallment,
-        'isGoal': isGoal,
-        'goalMonths': isGoal ? goalMonths : 0,
-        'totalDebtCents': (isInstallment || isGoal) ? totalDebtCents : 0,
-        'downPaymentCents': (isInstallment || isGoal) ? downPaymentCents : 0,
-        'paidInstallmentsCents':
-            (isInstallment || isGoal) ? paidInstallmentsCents : 0,
-        'paidMonths': paidMonths,
-      };
+    'name': name,
+    'category': category.key,
+    'amountCents': amountCents,
+    'dueDay': dueDay,
+    'invoiceOpenDay': invoiceOpenDay,
+    'assigneeUid': assigneeUid,
+    'autoDeduct': autoDeduct,
+    'paidWeek': paidWeek,
+    'isVariable': isVariable,
+    'amountInputDay': isVariable ? amountInputDay : 0,
+    'isInstallment': isInstallment,
+    'isGoal': isGoal,
+    'goalMonths': isGoal ? goalMonths : 0,
+    'totalDebtCents': (isInstallment || isGoal) ? totalDebtCents : 0,
+    'downPaymentCents': (isInstallment || isGoal) ? downPaymentCents : 0,
+    'paidInstallmentsCents': (isInstallment || isGoal)
+        ? paidInstallmentsCents
+        : 0,
+    'paidMonths': paidMonths,
+    if (monthlyAmounts.isNotEmpty) 'monthlyAmounts': monthlyAmounts,
+  };
 
   factory Bill.fromFirestore(DocumentSnapshot<Map<String, dynamic>> doc) {
     final data = doc.data() ?? <String, dynamic>{};
+    return Bill.fromMap(doc.id, data);
+  }
+
+  factory Bill.fromMap(String id, Map<String, dynamic> data) {
     final rawPaid = data['paidMonths'];
     final paid = rawPaid is Iterable
         ? rawPaid.whereType<String>().toList(growable: false)
         : const <String>[];
+    final rawMonthlyAmounts = data['monthlyAmounts'];
+    final parsedMonthlyAmounts = <String, int>{};
+    if (rawMonthlyAmounts is Map) {
+      for (final entry in rawMonthlyAmounts.entries) {
+        final k = entry.key.toString().trim();
+        final v = entry.value;
+        if (k.isNotEmpty && v is num && v >= 0) {
+          parsedMonthlyAmounts[k] = v.toInt();
+        }
+      }
+    }
     return Bill(
-      id: doc.id,
+      id: id,
       name: data['name'] as String? ?? '',
       category: BillCategory.fromKey(data['category'] as String?),
       amountCents: (data['amountCents'] as num?)?.toInt() ?? 0,
@@ -212,6 +298,7 @@ class Bill {
       paidInstallmentsCents:
           (data['paidInstallmentsCents'] as num?)?.toInt() ?? 0,
       paidMonths: paid,
+      monthlyAmounts: parsedMonthlyAmounts,
       createdBy: data['createdBy'] as String? ?? '',
     );
   }

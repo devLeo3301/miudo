@@ -136,6 +136,21 @@ class CreditCard {
   int get totalMonthlyDueCents =>
       currentInvoiceCents + subscriptionsTotalCents + purchasesMonthlyTotalCents;
 
+  /// Remaining available limit after accounting for [totalMonthlyDueCents].
+  int get availableLimitCents {
+    if (limitCents <= 0) return 0;
+    final remaining = limitCents - totalMonthlyDueCents;
+    return remaining > 0 ? remaining : 0;
+  }
+
+  /// Ratio of [limitCents] currently consumed (0.0 when no limit is set).
+  double get limitUtilization {
+    if (limitCents <= 0) return 0.0;
+    return totalMonthlyDueCents / limitCents;
+  }
+
+  bool get isOverLimit => limitCents > 0 && totalMonthlyDueCents > limitCents;
+
   static String monthKey(int year, int month) =>
       '$year-${month.toString().padLeft(2, '0')}';
 

@@ -10,11 +10,15 @@ import 'package:miudo/main.dart';
 import 'package:miudo/models/bill.dart';
 import 'package:miudo/models/credit_card.dart';
 import 'package:miudo/models/family.dart';
+import 'package:miudo/models/family_activity.dart';
 import 'package:miudo/models/income_entry.dart';
+import 'package:miudo/models/monthly_override.dart';
+import 'package:miudo/models/plan_deposit.dart';
 import 'package:miudo/models/saving_box.dart';
 import 'package:miudo/models/user_device.dart';
 import 'package:miudo/models/user_profile.dart';
 import 'package:miudo/services/auth_family_service.dart';
+import 'package:miudo/services/plan_snapshot_service.dart';
 import 'package:miudo/services/planning_service.dart';
 import 'package:miudo/utils/currency_utils.dart';
 
@@ -260,6 +264,8 @@ class FakeAuthFamilyRepository implements AuthFamilyRepository {
     String? updatedName,
     String whatsappPhone = '',
     int workDaysPerPeriod = 0,
+    int paydayOfWeek = 0,
+    int paydayOfMonth = 0,
   }) async {
     final now = DateTime(2026, 12, 13);
     final deviceId = 'web_dev_${currentProfile.uid}';
@@ -375,6 +381,19 @@ class FakeAuthFamilyRepository implements AuthFamilyRepository {
   }) async {}
 
   @override
+  Future<void> updateFamilySplit({
+    required String familyId,
+    required String splitMode,
+    required Map<String, int> memberSplitPercents,
+  }) async {}
+
+  @override
+  Future<void> updateNextMonthReservePercent({
+    required String familyId,
+    required int percent,
+  }) async {}
+
+  @override
   Future<void> signOut() async {
     _currentUser = null;
     _authController.add(null);
@@ -382,6 +401,24 @@ class FakeAuthFamilyRepository implements AuthFamilyRepository {
 }
 
 class FakePlanningRepository implements PlanningRepository {
+  @override
+  Future<void> recordBoxExpense({
+    required String familyId,
+    required SavingBox box,
+    required int amountCents,
+    required String description,
+    required String uid,
+  }) async {}
+
+  @override
+  Future<void> confirmMonthPlan({
+    required String familyId,
+    required String monthKey,
+    required Map<String, int> billAmountOverrides,
+    required Map<String, int> variableAmounts,
+    required String uid,
+  }) async {}
+
   final Map<String, List<Bill>> _bills = <String, List<Bill>>{};
   final Map<String, List<SavingBox>> _boxes = <String, List<SavingBox>>{};
   final Map<String, List<CreditCard>> _cards = <String, List<CreditCard>>{};
@@ -455,6 +492,33 @@ class FakePlanningRepository implements PlanningRepository {
   Stream<List<IncomeEntry>> watchIncomes(String familyId) async* {
     yield const <IncomeEntry>[];
   }
+
+  @override
+  Stream<List<FamilyActivity>> watchActivities(String familyId) async* {
+    yield const <FamilyActivity>[];
+  }
+
+  @override
+  Stream<Map<String, MonthlyOverride>> watchMonthlyOverrides(
+    String familyId,
+  ) async* {
+    yield const <String, MonthlyOverride>{};
+  }
+
+  @override
+  Stream<List<PlanDeposit>> watchPlanDeposits(String familyId) async* {
+    yield const <PlanDeposit>[];
+  }
+
+  @override
+  Future<void> recordPlanDeposit({
+    required String familyId,
+    required String boxId,
+    required String weekKey,
+    required String itemKey,
+    required String label,
+    required int amountCents,
+  }) async {}
 
   @override
   Future<void> saveIncome({
@@ -757,7 +821,30 @@ void main() {
       }
 
       await tester.pumpWidget(
-        MiudoApp(repository: fakeRepo, planning: fakePlanning),
+        MiudoApp(
+          repository: fakeRepo,
+          planning: fakePlanning,
+          planLoader: ({
+            required family,
+            required members,
+            required bills,
+            required boxes,
+            required cards,
+            required year,
+            required month,
+            override,
+          }) async =>
+              PlanSnapshotService.buildPlansInMemory(
+                family: family,
+                members: members,
+                bills: bills,
+                boxes: boxes,
+                cards: cards,
+                year: year,
+                month: month,
+                override: override,
+              ),
+        ),
       );
       await tester.pumpAndSettle();
 
@@ -820,7 +907,8 @@ void main() {
       final materialApp = tester.widget<MaterialApp>(find.byType(MaterialApp));
       expect(materialApp.themeMode, ThemeMode.light);
 
-      // Toggle to dark mode and back to light mode
+      // Toggle to dark mode and back to light mode via SettingsScreen
+      await tapKey('profile_menu_button');
       await tapKey('theme_toggle_button');
       expect(
         tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
@@ -831,8 +919,10 @@ void main() {
         tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
         ThemeMode.light,
       );
+      await tester.pageBack();
+      await tester.pumpAndSettle();
       for (final label in [
-        'Home',
+        'Início',
         'Plano',
         'Contas',
         'Cartões',
@@ -846,7 +936,7 @@ void main() {
           findsOneWidget,
         );
       }
-      expect(find.text('Próximos vencimentos'), findsOneWidget);
+      expect(find.text('Comece cadastrando suas contas'), findsOneWidget);
 
       // 5. Contas: add a bill
       await goTab('Contas');
@@ -871,7 +961,8 @@ void main() {
       await goTab('Plano');
       expect(find.text('Contas por vencimento'), findsOneWidget);
 
-      // 7. Família (via top bar icon): code and member
+      // 7. Família (via SettingsScreen): code and member
+      await tapKey('profile_menu_button');
       await tapKey('open_family_button');
       expect(find.text('M8K4P2'), findsOneWidget);
       expect(find.text('Família Silva'), findsOneWidget);
@@ -887,6 +978,11 @@ void main() {
 
       // 9. Sign out and register second user with the code
       await tester.tap(find.byKey(const ValueKey('profile_menu_button')));
+      await tester.pumpAndSettle();
+      final signOutFinder = find.text('Sair da conta');
+      await tester.ensureVisible(signOutFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(signOutFinder);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Sair'));
       await tester.pumpAndSettle();
@@ -928,6 +1024,7 @@ void main() {
       await tapKey('save_profile_setup_button');
 
       // 11. Weekly user sees the week selector and can switch weeks
+      await tapKey('profile_menu_button');
       await tapKey('open_family_button');
       expect(find.text('2 membros conectados'), findsOneWidget);
       await tester.pageBack();

@@ -71,6 +71,31 @@ class CurrencyUtils {
     }
     return ((cents * 12) / 52).round();
   }
+
+  /// Formats integer cents into a compact BRL string for charts/chips
+  /// (e.g. `125000` -> `"R$ 1,3k"`, `45000` -> `"R$ 450"`).
+  static String formatCompactCents(int cents, {bool includeSymbol = true}) {
+    final isNegative = cents < 0;
+    final reais = cents.abs() / 100.0;
+    final prefix = includeSymbol ? 'R\$ ' : '';
+    final sign = isNegative ? '-' : '';
+    if (reais >= 1000000) {
+      final m = (reais / 1000000).toStringAsFixed(1).replaceAll('.', ',');
+      return '$sign$prefix${m}M';
+    }
+    if (reais >= 1000) {
+      final k = (reais / 1000).toStringAsFixed(1).replaceAll('.', ',');
+      final cleaned = k.endsWith(',0') ? k.substring(0, k.length - 2) : k;
+      return '$sign$prefix${cleaned}k';
+    }
+    return '$sign$prefix${reais.round()}';
+  }
+
+  /// Safe ratio `partCents / totalCents` (returns `0.0` when `totalCents <= 0`).
+  static double ratioOf(int partCents, int totalCents) {
+    if (totalCents <= 0) return 0.0;
+    return partCents / totalCents;
+  }
 }
 
 class BrlCurrencyInputFormatter extends TextInputFormatter {

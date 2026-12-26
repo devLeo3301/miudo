@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../utils/currency_utils.dart';
+import 'family.dart';
 
 class UserProfile {
   const UserProfile({
@@ -22,6 +23,8 @@ class UserProfile {
     this.incomeCents = 0,
     this.workDaysPerPeriod = 0,
     this.missedWorkDates = const <String>[],
+    this.paydayOfWeek = 0,
+    this.paydayOfMonth = 0,
   });
 
   final String uid;
@@ -48,6 +51,12 @@ class UserProfile {
 
   /// ISO dates (`YYYY-MM-DD`) when the user did not work.
   final List<String> missedWorkDates;
+
+  /// Day of week the user receives salary (1=Mon .. 7=Sun; 0=unset).
+  final int paydayOfWeek;
+
+  /// Day of month the user receives salary (1..31; 0=unset).
+  final int paydayOfMonth;
 
   bool get isOwner => role == 'owner';
 
@@ -96,21 +105,7 @@ class UserProfile {
   int get weeklyIncomeCents =>
       CurrencyUtils.toWeeklyCents(incomeCents, incomeFrequency);
 
-  String get initials {
-    final parts = name
-        .trim()
-        .split(RegExp(r'\s+'))
-        .where((p) => p.isNotEmpty)
-        .toList();
-    if (parts.isEmpty) {
-      return '?';
-    }
-    if (parts.length == 1) {
-      return parts.first.substring(0, 1).toUpperCase();
-    }
-    return '${parts.first.substring(0, 1)}${parts.last.substring(0, 1)}'
-        .toUpperCase();
-  }
+  String get initials => FamilyMember.initialsOfName(name);
 
   factory UserProfile.fromFirestore(
     DocumentSnapshot<Map<String, dynamic>> doc,
@@ -140,6 +135,8 @@ class UserProfile {
               .whereType<String>()
               .toList(growable: false)
           : const <String>[],
+      paydayOfWeek: (data['paydayOfWeek'] as num?)?.toInt() ?? 0,
+      paydayOfMonth: (data['paydayOfMonth'] as num?)?.toInt() ?? 0,
     );
   }
 

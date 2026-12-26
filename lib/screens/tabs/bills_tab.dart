@@ -7,10 +7,12 @@ import '../../models/family.dart';
 import '../../models/saving_box.dart';
 import '../../services/auth_family_service.dart';
 import '../../services/planning_service.dart';
+import '../../theme/miudo_theme.dart';
 import '../../utils/currency_utils.dart';
 import '../../utils/month_planner.dart';
 import '../../utils/week_calendar.dart';
 import '../../widgets/common.dart';
+import '../../widgets/month_confirmation_sheet.dart';
 import 'shell_data.dart';
 
 enum _BillsSection { bills, installments, goals }
@@ -35,6 +37,50 @@ class BillsTab extends StatefulWidget {
 
 class _BillsTabState extends State<BillsTab> {
   _BillsSection _section = _BillsSection.bills;
+  late int _selectedYear;
+  late int _selectedMonth;
+
+  @override
+  void initState() {
+    super.initState();
+    final owner = WeekCalendar.ownerMonthOf(DateTime.now());
+    _selectedYear = owner.year;
+    _selectedMonth = owner.month;
+  }
+
+  void _shiftMonth(int delta) {
+    final shifted = DateTime(_selectedYear, _selectedMonth + delta, 1);
+    setState(() {
+      _selectedYear = shifted.year;
+      _selectedMonth = shifted.month;
+    });
+  }
+
+  Future<void> _openConfirmMonthSheet() async {
+    final monthKey = Bill.monthKey(_selectedYear, _selectedMonth);
+    final existing = widget.data.monthlyOverrides[monthKey];
+    await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => MonthConfirmationSheet(
+        year: _selectedYear,
+        month: _selectedMonth,
+        bills: widget.data.bills,
+        existingOverride: existing,
+        onConfirm: ({
+          required billAmountOverrides,
+          required variableAmounts,
+        }) => widget.planning.confirmMonthPlan(
+          familyId: widget.familyId,
+          monthKey: monthKey,
+          billAmountOverrides: billAmountOverrides,
+          variableAmounts: variableAmounts,
+          uid: widget.uid,
+        ),
+      ),
+    );
+  }
 
   Future<void> _openForm(
     BuildContext context, {
@@ -78,6 +124,20 @@ class _BillsTabState extends State<BillsTab> {
     String monthKey,
     bool currentlyPaid,
   ) async {
+    DateTime? paidDate;
+    if (!currentlyPaid) {
+      final now = DateTime.now();
+      paidDate = await showDatePicker(
+        context: context,
+        initialDate: now,
+        firstDate: DateTime(now.year - 1, 1, 1),
+        lastDate: DateTime(now.year + 1, 12, 31),
+        helpText: 'Em qual dia "${bill.name}" foi pago?',
+        confirmText: 'Confirmar pagamento',
+        cancelText: 'Cancelar',
+      );
+      if (paidDate == null || !context.mounted) return;
+    }
     try {
       await widget.planning.setBillPaid(
         familyId: widget.familyId,
@@ -86,14 +146,15 @@ class _BillsTabState extends State<BillsTab> {
         paid: !currentlyPaid,
       );
       if (context.mounted) {
+        final dateStr = paidDate == null
+            ? ''
+            : ' em ${paidDate.day.toString().padLeft(2, '0')}/${paidDate.month.toString().padLeft(2, '0')}';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
               !currentlyPaid
-                  ? (bill.isGoal
-                      ? 'Parcela do objetivo "${bill.name}" guardada neste mês!'
-                      : '"${bill.name}" marcada como paga! O planejamento agora foca no próximo mês.')
-                  : '"${bill.name}" marcada como pendente neste mês.',
+                  ? '"${bill.name}" paga$dateStr! Removida do planejamento deste mês.'
+                  : '"${bill.name}" marcada como pendente.',
             ),
           ),
         );
@@ -110,7 +171,10 @@ class _BillsTabState extends State<BillsTab> {
   @override
   Widget build(BuildContext context) {
     final data = widget.data;
-    final allBills = data.bills;
+    final currentMonthKey = Bill.monthKey(_selectedYear, _selectedMonth);
+    final override = data.monthlyOverrides[currentMonthKey];
+    final isConfirmed = override?.confirmed == true;
+    final allBills = override?.applyToBills(data.bills) ?? data.bills;
     final regularBills =
         allBills.where((b) => !b.isInstallment && !b.isGoal).toList();
     final installmentBills = allBills.where((b) => b.isInstallment).toList();
@@ -122,8 +186,6 @@ class _BillsTabState extends State<BillsTab> {
       _BillsSection.goals => goalBills,
     };
 
-    final owner = WeekCalendar.ownerMonthOf(DateTime.now());
-    final currentMonthKey = Bill.monthKey(owner.year, owner.month);
     final boxByBillId = <String, SavingBox>{
       for (final box in data.boxes)
         if (box.isBillBox) box.billId: box,
@@ -132,8 +194,9 @@ class _BillsTabState extends State<BillsTab> {
       0,
       (sum, b) => sum + b.effectiveMonthlyAmountCents,
     );
-    final paidCount =
-        visibleBills.where((b) => b.isPaidFor(owner.year, owner.month)).length;
+    final paidCount = visibleBills
+        .where((b) => b.isPaidFor(_selectedYear, _selectedMonth))
+        .length;
 
     final headerLabel = switch (_section) {
       _BillsSection.bills => 'CONTAS DO MÊS',
@@ -144,6 +207,69 @@ class _BillsTabState extends State<BillsTab> {
 
     return TabPage(
       children: [
+        // Month selector + confirmation status
+        Container(
+          margin: const EdgeInsets.only(bottom: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          decoration: BoxDecoration(
+            color: isDarkOf(context)
+                ? MiudoColors.cardDark
+                : MiudoColors.cardLight,
+            borderRadius: BorderRadius.circular(MiudoRadii.pill),
+            border: Border.all(color: borderOf(context)),
+          ),
+          child: Row(
+            children: [
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                onPressed: () => _shiftMonth(-1),
+                icon: const Icon(Icons.chevron_left_rounded, size: 20),
+              ),
+              Expanded(
+                child: Column(
+                  children: [
+                    Text(
+                      monthLabelPt(_selectedYear, _selectedMonth),
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    Text(
+                      isConfirmed ? 'Valores confirmados' : 'Pendente confirmação',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: isConfirmed
+                            ? positiveColorOf(context)
+                            : MiudoColors.goldAccent,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              TextButton(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                ),
+                onPressed: _openConfirmMonthSheet,
+                child: Text(
+                  isConfirmed ? 'Revisar' : 'Confirmar',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                onPressed: () => _shiftMonth(1),
+                icon: const Icon(Icons.chevron_right_rounded, size: 20),
+              ),
+            ],
+          ),
+        ),
         // 1. Open-canvas Header
         Padding(
           padding: const EdgeInsets.fromLTRB(4, 6, 4, 14),
@@ -274,13 +400,13 @@ class _BillsTabState extends State<BillsTab> {
                       linkedBoxBalanceCents:
                           boxByBillId[visibleBills[i].id]?.balanceCents ?? 0,
                       isPaidThisMonth:
-                          visibleBills[i].isPaidFor(owner.year, owner.month),
+                          visibleBills[i].isPaidFor(_selectedYear, _selectedMonth),
                       onTap: () => _openForm(context, bill: visibleBills[i]),
                       onTogglePaid: () => _togglePaid(
                         context,
                         visibleBills[i],
                         currentMonthKey,
-                        visibleBills[i].isPaidFor(owner.year, owner.month),
+                        visibleBills[i].isPaidFor(_selectedYear, _selectedMonth),
                       ),
                     ),
                   ],

@@ -38,9 +38,29 @@ Color panelOf(BuildContext context) =>
 Color borderOf(BuildContext context) =>
     isDarkOf(context) ? MiudoColors.borderDark : MiudoColors.borderLight;
 
+Color autoColorOf(BuildContext context) =>
+    isDarkOf(context) ? MiudoColors.goldAccent : MiudoColors.goldAccentLight;
+
+Color warnColorOf(BuildContext context) =>
+    isDarkOf(context) ? MiudoColors.warnDark : MiudoColors.warnLight;
+
+Color positiveColorOf(BuildContext context) =>
+    isDarkOf(context) ? MiudoColors.positiveDark : MiudoColors.positiveLight;
+
+Color dangerColorOf(BuildContext context) =>
+    isDarkOf(context) ? MiudoColors.dangerDark : MiudoColors.dangerLight;
+
+Color primarySoftOf(BuildContext context) => isDarkOf(context)
+    ? MiudoColors.primarySoftDark
+    : MiudoColors.primarySoftLight;
+
+const List<FontFeature> kTabularFigures = <FontFeature>[
+  FontFeature.tabularFigures(),
+];
+
 const Color kBillColor = MiudoColors.billBlue;
 const Color kAutoColor = MiudoColors.goldAccent;
-const Color kWarnColor = Color(0xFFD97706);
+const Color kWarnColor = MiudoColors.warnDark;
 
 /// Scrollable, centered page used by every bottom-navigation tab.
 class TabPage extends StatelessWidget {
@@ -91,7 +111,7 @@ class PageHeader extends StatelessWidget {
                 Text(
                   title,
                   style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                        fontWeight: FontWeight.w800,
+                        fontWeight: FontWeight.w700,
                         letterSpacing: -0.4,
                       ),
                 ),
@@ -132,7 +152,7 @@ class SectionTitle extends StatelessWidget {
           child: Text(
             title,
             style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w800,
+                  fontWeight: FontWeight.w700,
                 ),
           ),
         ),
@@ -212,7 +232,7 @@ class BarSegment {
 }
 
 class StackedBar extends StatelessWidget {
-  const StackedBar({super.key, required this.segments, this.height = 14});
+  const StackedBar({super.key, required this.segments, this.height = 8});
 
   final List<BarSegment> segments;
   final double height;
@@ -266,7 +286,11 @@ class LegendItem extends StatelessWidget {
         const SizedBox(width: 6),
         Text(
           '$label ${CurrencyUtils.formatCents(cents)}',
-          style: TextStyle(fontSize: 12.4, color: mutedOf(context)),
+          style: TextStyle(
+            fontSize: 12.4,
+            color: mutedOf(context),
+            fontFeatures: kTabularFigures,
+          ),
         ),
       ],
     );
@@ -322,8 +346,9 @@ class AmountRow extends StatelessWidget {
             '$prefix${CurrencyUtils.formatCents(cents)}',
             style: TextStyle(
               fontSize: bold ? 16.5 : 14.5,
-              fontWeight: bold ? FontWeight.w800 : FontWeight.w700,
+              fontWeight: bold ? FontWeight.w700 : FontWeight.w600,
               color: color,
+              fontFeatures: kTabularFigures,
             ),
           ),
         ],
@@ -411,7 +436,7 @@ class FormErrorBox extends StatelessWidget {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: error.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(MiudoRadii.md),
         border: Border.all(color: error.withValues(alpha: 0.35)),
       ),
       child: Row(

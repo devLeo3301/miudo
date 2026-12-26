@@ -1,11 +1,15 @@
 import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 
+import '../models/plan_deposit.dart';
 import '../models/bill.dart';
 import '../models/credit_card.dart';
 import '../models/family.dart';
+import '../models/family_activity.dart';
 import '../models/income_entry.dart';
+import '../models/monthly_override.dart';
 import '../models/saving_box.dart';
 import '../utils/currency_utils.dart';
 import 'auth_family_service.dart';
@@ -15,6 +19,18 @@ abstract class PlanningRepository {
   Stream<List<SavingBox>> watchBoxes(String familyId);
   Stream<List<CreditCard>> watchCards(String familyId);
   Stream<List<IncomeEntry>> watchIncomes(String familyId);
+  Stream<List<FamilyActivity>> watchActivities(String familyId);
+  Stream<Map<String, MonthlyOverride>> watchMonthlyOverrides(String familyId);
+
+  /// Saves confirmed fixed/variable bill amounts for [monthKey] (`YYYY-MM`)
+  /// and records variable bill history without mutating base bill amounts.
+  Future<void> confirmMonthPlan({
+    required String familyId,
+    required String monthKey,
+    required Map<String, int> billAmountOverrides,
+    required Map<String, int> variableAmounts,
+    required String uid,
+  }) async {}
 
   Future<void> saveIncome({
     required String familyId,
@@ -88,6 +104,17 @@ abstract class PlanningRepository {
 
   Future<void> deleteBox({required String familyId, required String boxId});
 
+  Stream<List<PlanDeposit>> watchPlanDeposits(String familyId);
+
+  Future<void> recordPlanDeposit({
+    required String familyId,
+    required String boxId,
+    required String weekKey,
+    required String itemKey,
+    required String label,
+    required int amountCents,
+  });
+
   /// **Adicionar valor**: adds [deltaCents] to the box's current balance
   /// (used when depositing the weekly/monthly separation).
   Future<void> addToBoxBalance({
@@ -104,6 +131,16 @@ abstract class PlanningRepository {
     required int newBalanceCents,
   });
 
+  /// **Informar gasto**: deducts [amountCents] from the box balance (clamped at 0)
+  /// and saves the expense record under `box_expenses` for AI financial advice.
+  Future<void> recordBoxExpense({
+    required String familyId,
+    required SavingBox box,
+    required int amountCents,
+    required String description,
+    required String uid,
+  }) async {}
+
   /// Creates the default boxes (Imprevistos, Mercado, Livre semanal) from the
   /// family financial setup.
   Future<void> createSuggestedBoxes({
@@ -114,7 +151,7 @@ abstract class PlanningRepository {
 
 class PlanningService implements PlanningRepository {
   PlanningService({FirebaseFirestore? firestore})
-      : _db = firestore ?? FirebaseFirestore.instance;
+    : _db = firestore ?? FirebaseFirestore.instance;
 
   final FirebaseFirestore _db;
 
@@ -414,50 +451,65 @@ class PlanningService implements PlanningRepository {
     bool deductFromBox = true,
   }) async {
     try {
-      final updatedMonths = <String>{...bill.paidMonths};
-      if (paid) {
-        updatedMonths.add(monthKey);
-      } else {
-        updatedMonths.remove(monthKey);
-      }
-
-      final paidDelta = bill.isInstallment
-          ? (paid
-              ? bill.effectiveMonthlyAmountCents
-              : -min(bill.amountCents, bill.paidInstallmentsCents))
-          : 0;
-      final nextPaidInstallments =
-          max(0, bill.paidInstallmentsCents + paidDelta);
-
-      final now = FieldValue.serverTimestamp();
-      final batch = _db.batch();
-      batch.update(_bills(familyId).doc(bill.id), <String, dynamic>{
-        'paidMonths': updatedMonths.toList()..sort(),
-        if (bill.isInstallment) 'paidInstallmentsCents': nextPaidInstallments,
-        'updatedAt': now,
-      });
-
-      if (paid && deductFromBox) {
-        final boxRef = _boxes(familyId).doc(bill.linkedBoxId);
-        final boxSnap = await boxRef.get();
-        if (boxSnap.exists) {
-          final currentBalance =
+      final changed = await _db.runTransaction<bool>((tx) async {
+        final billRef = _bills(familyId).doc(bill.id);
+        final snap = await tx.get(billRef);
+        if (!snap.exists) return false;
+        final live = Bill.fromFirestore(snap);
+        final months = <String>{...live.paidMonths};
+        if (months.contains(monthKey) == paid) return false;
+        final boxRef = _boxes(familyId).doc(live.linkedBoxId);
+        final boxSnap = paid && deductFromBox ? await tx.get(boxRef) : null;
+        final amount = live.isInstallment
+            ? (paid
+                  ? live.effectiveMonthlyAmountCents
+                  : _installmentToReverse(live))
+            : live.amountCents;
+        if (paid) {
+          months.add(monthKey);
+        } else {
+          months.remove(monthKey);
+        }
+        tx.update(billRef, <String, dynamic>{
+          'paidMonths': months.toList()..sort(),
+          if (live.isInstallment)
+            'paidInstallmentsCents': max(
+              0,
+              live.paidInstallmentsCents + (paid ? amount : -amount),
+            ),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+        if (boxSnap != null && boxSnap.exists) {
+          final balance =
               (boxSnap.data()?['balanceCents'] as num?)?.toInt() ?? 0;
-          final deduct = bill.isInstallment
-              ? bill.effectiveMonthlyAmountCents
-              : bill.amountCents;
-          final nextBalance = max(0, currentBalance - deduct);
-          batch.update(boxRef, <String, dynamic>{
-            'balanceCents': nextBalance,
-            'updatedAt': now,
+          tx.update(boxRef, <String, dynamic>{
+            'balanceCents': max(0, balance - amount),
+            'updatedAt': FieldValue.serverTimestamp(),
           });
         }
+        return true;
+      });
+      if (paid && changed) {
+        await _logActivitySafe(
+          familyId: familyId,
+          type: 'bill_paid',
+          title: bill.name,
+          subtitle: bill.isGoal ? 'Comprou objetivo' : 'Pagou conta',
+          amountCents: bill.effectiveMonthlyAmountCents,
+        );
       }
-
-      await batch.commit();
     } on FirebaseException catch (e) {
       throw AuthFamilyException(_translate(e));
     }
+  }
+
+  static int _installmentToReverse(Bill bill) {
+    if (bill.amountCents <= 0) return 0;
+    final remainder = bill.paidInstallmentsCents % bill.amountCents;
+    return min(
+      bill.paidInstallmentsCents,
+      remainder == 0 ? bill.amountCents : remainder,
+    );
   }
 
   @override
@@ -476,10 +528,9 @@ class PlanningService implements PlanningRepository {
           'updatedAt': now,
         });
       } else {
-        await _boxes(familyId).doc(box.id).update(<String, dynamic>{
-          ...box.toWriteMap(),
-          'updatedAt': now,
-        });
+        await _boxes(familyId)
+            .doc(box.id)
+            .update(<String, dynamic>{...box.toWriteMap(), 'updatedAt': now});
       }
     } on FirebaseException catch (e) {
       throw AuthFamilyException(_translate(e));
@@ -493,6 +544,58 @@ class PlanningService implements PlanningRepository {
   }) async {
     try {
       await _boxes(familyId).doc(boxId).delete();
+    } on FirebaseException catch (e) {
+      throw AuthFamilyException(_translate(e));
+    }
+  }
+
+  @override
+  Stream<List<PlanDeposit>> watchPlanDeposits(String familyId) => _db
+      .collection('families')
+      .doc(familyId)
+      .collection('plan_deposits')
+      .snapshots()
+      .map((snap) => snap.docs.map(PlanDeposit.fromFirestore).toList());
+
+  @override
+  Future<void> recordPlanDeposit({
+    required String familyId,
+    required String boxId,
+    required String weekKey,
+    required String itemKey,
+    required String label,
+    required int amountCents,
+  }) async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || amountCents <= 0) return;
+    final ref = _db
+        .collection('families')
+        .doc(familyId)
+        .collection('plan_deposits')
+        .doc(Uri.encodeComponent('$uid|$weekKey|$itemKey'));
+    final boxRef = _boxes(familyId).doc(boxId);
+    try {
+      await _db.runTransaction((tx) async {
+        final existing = await tx.get(ref);
+        if (existing.exists) return;
+        final box = await tx.get(boxRef);
+        if (!box.exists) {
+          throw const AuthFamilyException('Caixinha não encontrada.');
+        }
+        final balance = (box.data()?['balanceCents'] as num?)?.toInt() ?? 0;
+        tx.update(boxRef, {
+          'balanceCents': balance + amountCents,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+        tx.set(ref, {
+          'uid': uid,
+          'weekKey': weekKey,
+          'itemKey': itemKey,
+          'label': label,
+          'amountCents': amountCents,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+      });
     } on FirebaseException catch (e) {
       throw AuthFamilyException(_translate(e));
     }
@@ -513,11 +616,18 @@ class PlanningService implements PlanningRepository {
       if (!snap.exists) {
         return;
       }
-      final current = (snap.data()?['balanceCents'] as num?)?.toInt() ?? 0;
+      final boxName = (snap.data()?['name'] as String?) ?? 'Caixinha';
       await ref.update(<String, dynamic>{
-        'balanceCents': current + deltaCents,
+        'balanceCents': FieldValue.increment(deltaCents),
         'updatedAt': FieldValue.serverTimestamp(),
       });
+      await _logActivitySafe(
+        familyId: familyId,
+        type: 'box_deposit',
+        title: boxName,
+        subtitle: 'Guardou na caixinha',
+        amountCents: deltaCents,
+      );
     } on FirebaseException catch (e) {
       throw AuthFamilyException(_translate(e));
     }
@@ -602,9 +712,8 @@ class PlanningService implements PlanningRepository {
         .orderBy('expectedDate', descending: true)
         .snapshots()
         .map(
-          (snap) => snap.docs
-              .map(IncomeEntry.fromFirestore)
-              .toList(growable: false),
+          (snap) =>
+              snap.docs.map(IncomeEntry.fromFirestore).toList(growable: false),
         );
   }
 
@@ -667,20 +776,21 @@ class PlanningService implements PlanningRepository {
     final batch = _db.batch();
     batch.update(
       _db.collection('families').doc(familyId).collection('boxes').doc(box.id),
-      <String, dynamic>{
-        'balanceCents': newBoxBalance,
-        'updatedAt': now,
-      },
+      <String, dynamic>{'balanceCents': newBoxBalance, 'updatedAt': now},
     );
     batch.update(
       _db.collection('families').doc(familyId).collection('cards').doc(card.id),
-      <String, dynamic>{
-        'limitCents': newCardLimit,
-        'updatedAt': now,
-      },
+      <String, dynamic>{'limitCents': newCardLimit, 'updatedAt': now},
     );
     try {
       await batch.commit();
+      await _logActivitySafe(
+        familyId: familyId,
+        type: 'limit_transfer',
+        title: '${box.name} → ${card.name}',
+        subtitle: 'Aumentou limite do cartão',
+        amountCents: amountCents,
+      );
     } on FirebaseException catch (e) {
       throw AuthFamilyException(_translate(e));
     }
@@ -695,6 +805,158 @@ class PlanningService implements PlanningRepository {
       await _incomesRef(familyId).doc(incomeId).delete();
     } on FirebaseException catch (e) {
       throw AuthFamilyException(_translate(e));
+    }
+  }
+
+  CollectionReference<Map<String, dynamic>> _activitiesRef(String familyId) =>
+      _db.collection('families').doc(familyId).collection('activities');
+
+  @override
+  Stream<List<FamilyActivity>> watchActivities(String familyId) {
+    return _activitiesRef(familyId)
+        .orderBy('createdAt', descending: true)
+        .limit(12)
+        .snapshots()
+        .map(
+          (snap) => snap.docs
+              .map(FamilyActivity.fromFirestore)
+              .toList(growable: false),
+        );
+  }
+
+  @override
+  Stream<Map<String, MonthlyOverride>> watchMonthlyOverrides(String familyId) {
+    return _db
+        .collection('families')
+        .doc(familyId)
+        .collection('monthly_overrides')
+        .snapshots()
+        .map(
+          (snap) => <String, MonthlyOverride>{
+            for (final doc in snap.docs)
+              doc.id: MonthlyOverride.fromFirestore(doc),
+          },
+        );
+  }
+
+  @override
+  Future<void> recordBoxExpense({
+    required String familyId,
+    required SavingBox box,
+    required int amountCents,
+    required String description,
+    required String uid,
+  }) async {
+    if (amountCents <= 0) return;
+    final nextBalance = max(0, box.balanceCents - amountCents);
+    try {
+      final batch = _db.batch();
+      final boxRef = _boxes(familyId).doc(box.id);
+      batch.update(boxRef, <String, dynamic>{
+        'balanceCents': nextBalance,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+      final expenseRef = _db
+          .collection('families')
+          .doc(familyId)
+          .collection('box_expenses')
+          .doc();
+      batch.set(expenseRef, <String, dynamic>{
+        'boxId': box.id,
+        'boxName': box.name,
+        'amountCents': amountCents,
+        'description': description.trim(),
+        'uid': uid,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      await batch.commit();
+      await _logActivitySafe(
+        familyId: familyId,
+        type: 'box_expense',
+        title: 'Gasto em ${box.name}',
+        subtitle: description.trim().isEmpty
+            ? 'Saída registrada da caixinha'
+            : description.trim(),
+        amountCents: amountCents,
+      );
+    } on FirebaseException catch (e) {
+      throw AuthFamilyException(_translate(e));
+    }
+  }
+
+  @override
+  Future<void> confirmMonthPlan({
+    required String familyId,
+    required String monthKey,
+    required Map<String, int> billAmountOverrides,
+    required Map<String, int> variableAmounts,
+    required String uid,
+  }) async {
+    try {
+      final batch = _db.batch();
+      final overrideRef = _db
+          .collection('families')
+          .doc(familyId)
+          .collection('monthly_overrides')
+          .doc(monthKey);
+      batch.set(
+        overrideRef,
+        <String, dynamic>{
+          'monthKey': monthKey,
+          'confirmed': true,
+          'confirmedBy': uid,
+          'confirmedAt': FieldValue.serverTimestamp(),
+          'billAmountOverrides': billAmountOverrides,
+        },
+        SetOptions(merge: true),
+      );
+      for (final entry in variableAmounts.entries) {
+        final billRef = _bills(familyId).doc(entry.key);
+        batch.set(
+          billRef,
+          <String, dynamic>{
+            'monthlyAmounts': <String, int>{monthKey: entry.value},
+          },
+          SetOptions(merge: true),
+        );
+      }
+      await batch.commit();
+      await _logActivitySafe(
+        familyId: familyId,
+        type: 'month_confirmed',
+        title: 'Mês confirmado',
+        subtitle: 'Valores das contas confirmados para $monthKey',
+        amountCents: 0,
+      );
+    } on FirebaseException catch (e) {
+      throw AuthFamilyException(_translate(e));
+    }
+  }
+
+  Future<void> _logActivitySafe({
+    required String familyId,
+    required String type,
+    required String title,
+    required String subtitle,
+    required int amountCents,
+  }) async {
+    try {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null) return;
+      final userName = (user.displayName ?? '').trim().isNotEmpty
+          ? user.displayName!.trim()
+          : (user.email ?? 'Membro').split('@').first;
+      await _activitiesRef(familyId).add(<String, dynamic>{
+        'uid': user.uid,
+        'userName': userName,
+        'type': type,
+        'title': title,
+        'subtitle': subtitle,
+        'amountCents': amountCents,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {
+      // Never block primary financial actions if activity logging fails.
     }
   }
 

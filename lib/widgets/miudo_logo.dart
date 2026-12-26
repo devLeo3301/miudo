@@ -2,7 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../theme/miudo_theme.dart';
 
-/// A simple leaf mark paired with a clear wordmark.
+/// "Grão & Equilíbrio" mark in the "Noite Violeta" palette:
+/// lavender squircle in dark mode, deep violet squircle in light mode.
 class MiudoLogo extends StatelessWidget {
   const MiudoLogo({
     super.key,
@@ -21,6 +22,8 @@ class MiudoLogo extends StatelessWidget {
     final resolvedTextColor =
         wordmarkColor ??
         (isDark ? MiudoColors.textPrimaryDark : MiudoColors.textPrimaryLight);
+    final bgColor = isDark ? MiudoColors.emeraldBright : MiudoColors.emerald;
+    final fgColor = isDark ? MiudoColors.onEmeraldDark : Colors.white;
 
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -29,10 +32,12 @@ class MiudoLogo extends StatelessWidget {
           width: size,
           height: size,
           decoration: BoxDecoration(
-            color: isDark ? MiudoColors.emeraldBright : MiudoColors.emerald,
-            borderRadius: BorderRadius.circular(size * 0.28),
+            color: bgColor,
+            borderRadius: BorderRadius.circular(size * 0.30),
           ),
-          child: CustomPaint(painter: const _MiudoMarkPainter()),
+          child: CustomPaint(
+            painter: _MiudoMarkPainter(color: fgColor),
+          ),
         ),
         if (showWordmark) ...[
           SizedBox(width: size * 0.28),
@@ -40,9 +45,9 @@ class MiudoLogo extends StatelessWidget {
             'Miúdo',
             style: TextStyle(
               color: resolvedTextColor,
-              fontSize: size * 0.56,
+              fontSize: size * 0.54,
               fontWeight: FontWeight.w700,
-              letterSpacing: -0.55,
+              letterSpacing: -0.7,
             ),
           ),
         ],
@@ -52,29 +57,35 @@ class MiudoLogo extends StatelessWidget {
 }
 
 class _MiudoMarkPainter extends CustomPainter {
-  const _MiudoMarkPainter();
+  const _MiudoMarkPainter({required this.color});
+
+  final Color color;
 
   @override
   void paint(Canvas canvas, Size size) {
     final w = size.width;
     final h = size.height;
     final paint = Paint()
-      ..color = Colors.white
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = w * 0.075
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
+      ..color = color
+      ..style = PaintingStyle.fill;
 
-    // One continuous, recognizable M built from three calm strokes.
-    final mark = Path()
-      ..moveTo(w * 0.25, h * 0.70)
-      ..lineTo(w * 0.25, h * 0.32)
-      ..lineTo(w * 0.50, h * 0.53)
-      ..lineTo(w * 0.75, h * 0.32)
-      ..lineTo(w * 0.75, h * 0.70);
-    canvas.drawPath(mark, paint);
+    // Two stepped vertical capsules representing growth and stability.
+    final shortBar = RRect.fromRectAndRadius(
+      Rect.fromLTWH(w * 0.24, h * 0.44, w * 0.16, h * 0.32),
+      Radius.circular(w * 0.08),
+    );
+    final tallBar = RRect.fromRectAndRadius(
+      Rect.fromLTWH(w * 0.47, h * 0.28, w * 0.16, h * 0.48),
+      Radius.circular(w * 0.08),
+    );
+    canvas.drawRRect(shortBar, paint);
+    canvas.drawRRect(tallBar, paint);
+
+    // Small balance dot representing precision ("miúdo").
+    canvas.drawCircle(Offset(w * 0.72, h * 0.35), w * 0.075, paint);
   }
 
   @override
-  bool shouldRepaint(covariant _MiudoMarkPainter oldDelegate) => false;
+  bool shouldRepaint(covariant _MiudoMarkPainter oldDelegate) =>
+      oldDelegate.color != color;
 }

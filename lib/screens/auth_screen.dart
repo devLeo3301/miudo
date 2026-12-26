@@ -152,9 +152,11 @@ class _AuthScreenState extends State<AuthScreen> {
       builder: (dialogContext) {
         return StatefulBuilder(
           builder: (context, setDialogState) {
+            final isDarkDialog =
+                Theme.of(dialogContext).brightness == Brightness.dark;
             return AlertDialog(
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(24),
+                borderRadius: BorderRadius.circular(MiudoRadii.lg),
               ),
               title: const Text(
                 'Recuperar senha',
@@ -216,19 +218,31 @@ class _AuthScreenState extends State<AuthScreen> {
                               );
                             }
                           } on AuthFamilyException catch (e) {
-                            setDialogState(() {
-                              sending = false;
-                              dialogError = e.message;
-                            });
+                            if (dialogContext.mounted) {
+                              setDialogState(() {
+                                sending = false;
+                                dialogError = e.message;
+                              });
+                            }
+                          } catch (_) {
+                            if (dialogContext.mounted) {
+                              setDialogState(() {
+                                sending = false;
+                                dialogError =
+                                    'Não foi possível enviar o link agora. Verifique sua conexão e tente novamente.';
+                              });
+                            }
                           }
                         },
                   child: sending
-                      ? const SizedBox(
+                      ? SizedBox(
                           width: 20,
                           height: 20,
                           child: CircularProgressIndicator(
                             strokeWidth: 2.2,
-                            color: Colors.white,
+                            color: isDarkDialog
+                                ? MiudoColors.onEmeraldDark
+                                : Colors.white,
                           ),
                         )
                       : const Text('Enviar link'),
@@ -863,7 +877,7 @@ class _FamilyOptionTile extends StatelessWidget {
                     icon,
                     size: 18,
                     color: selected
-                        ? (isDark ? const Color(0xFF032219) : Colors.white)
+                        ? (isDark ? MiudoColors.onEmeraldDark : Colors.white)
                         : (isDark
                               ? MiudoColors.textSecondaryDark
                               : MiudoColors.textSecondaryLight),
@@ -1060,7 +1074,7 @@ class _BrandHeroPanel extends StatelessWidget {
                               child: const Text(
                                 'GESTÃO DE RENDA MENSAL & FAMILIAR',
                                 style: TextStyle(
-                                  color: Color(0xFFB9DDCB),
+                                  color: MiudoColors.emeraldBright,
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w700,
                                   letterSpacing: 1.1,
@@ -1200,7 +1214,7 @@ class _HeroFeatureRow extends StatelessWidget {
             color: Colors.white.withValues(alpha: 0.10),
             borderRadius: BorderRadius.circular(12),
           ),
-          child: Icon(icon, color: const Color(0xFFB9DDCB), size: 20),
+          child: Icon(icon, color: MiudoColors.emeraldBright, size: 20),
         ),
         const SizedBox(width: 14),
         Expanded(

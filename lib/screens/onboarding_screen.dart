@@ -220,9 +220,11 @@ class _ProfileSetupCardState extends State<_ProfileSetupCard> {
   late final TextEditingController _whatsappController;
   late final TextEditingController _incomeController;
   late final TextEditingController _workDaysController;
+  late final TextEditingController _paydayMonthController;
 
   late String _photoBase64;
   late IncomeFrequency _frequency;
+  late int _paydayOfWeek;
   bool _isPickingPhoto = false;
   bool _isSaving = false;
   String? _errorMessage;
@@ -249,8 +251,14 @@ class _ProfileSetupCardState extends State<_ProfileSetupCard> {
           ? '${widget.profile.workDaysPerPeriod}'
           : '',
     );
+    _paydayMonthController = TextEditingController(
+      text: widget.profile.paydayOfMonth > 0
+          ? '${widget.profile.paydayOfMonth}'
+          : '',
+    );
     _photoBase64 = widget.profile.photoBase64;
     _frequency = widget.profile.incomeFrequency;
+    _paydayOfWeek = widget.profile.paydayOfWeek;
 
     void refresh() {
       if (mounted) {
@@ -269,6 +277,7 @@ class _ProfileSetupCardState extends State<_ProfileSetupCard> {
     _whatsappController.dispose();
     _incomeController.dispose();
     _workDaysController.dispose();
+    _paydayMonthController.dispose();
     super.dispose();
   }
 
@@ -326,6 +335,11 @@ class _ProfileSetupCardState extends State<_ProfileSetupCard> {
         updatedName: _nameController.text,
         whatsappPhone: _whatsappController.text,
         workDaysPerPeriod: int.tryParse(_workDaysController.text.trim()) ?? 0,
+        paydayOfWeek: _frequency == IncomeFrequency.weekly ? _paydayOfWeek : 0,
+        paydayOfMonth: _frequency == IncomeFrequency.monthly
+            ? (int.tryParse(_paydayMonthController.text.trim()) ?? 0)
+                .clamp(0, 31)
+            : 0,
       );
       widget.onSavedInEditMode?.call();
     } on AuthFamilyException catch (e) {
@@ -452,7 +466,7 @@ class _ProfileSetupCardState extends State<_ProfileSetupCard> {
                               Icons.camera_alt_rounded,
                               size: 14,
                               color: isDark
-                                  ? const Color(0xFF032219)
+                                  ? MiudoColors.onEmeraldDark
                                   : Colors.white,
                             ),
                           ),
@@ -803,6 +817,67 @@ class _ProfileSetupCardState extends State<_ProfileSetupCard> {
                 },
               ),
             ],
+            if (_frequency == IncomeFrequency.weekly) ...[
+              const SizedBox(height: 16),
+              Text(
+                'Dia da semana que você recebe (opcional)',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: isDark
+                      ? MiudoColors.textSecondaryDark
+                      : MiudoColors.textSecondaryLight,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Evita agendar contas para uma semana em que seu salário só cai depois do vencimento.',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: isDark
+                      ? MiudoColors.textSecondaryDark
+                      : MiudoColors.textSecondaryLight,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final entry in const <(int, String)>[
+                    (1, 'Seg'),
+                    (2, 'Ter'),
+                    (3, 'Qua'),
+                    (4, 'Qui'),
+                    (5, 'Sex'),
+                    (6, 'Sáb'),
+                    (7, 'Dom'),
+                  ])
+                    ChoiceChip(
+                      label: Text(entry.$2),
+                      selected: _paydayOfWeek == entry.$1,
+                      onSelected: _isSaving
+                          ? null
+                          : (sel) => setState(
+                                () => _paydayOfWeek = sel ? entry.$1 : 0,
+                              ),
+                    ),
+                ],
+              ),
+            ] else if (_frequency == IncomeFrequency.monthly) ...[
+              const SizedBox(height: 14),
+              TextFormField(
+                key: const ValueKey('profile_payday_month_field'),
+                controller: _paydayMonthController,
+                keyboardType: TextInputType.number,
+                enabled: !_isSaving,
+                decoration: const InputDecoration(
+                  labelText: 'Dia do mês que você recebe (opcional)',
+                  hintText: 'Ex.: 5',
+                  prefixIcon: Icon(Icons.event_available_outlined),
+                ),
+              ),
+            ],
             if (typedCents > 0) ...[
               const SizedBox(height: 10),
               Container(
@@ -828,8 +903,8 @@ class _ProfileSetupCardState extends State<_ProfileSetupCard> {
                           fontSize: 12.8,
                           fontWeight: FontWeight.w600,
                           color: isDark
-                              ? const Color(0xFFD1FAE5)
-                              : const Color(0xFF065F46),
+                              ? MiudoColors.emeraldBright
+                              : MiudoColors.emeraldDeep,
                         ),
                       ),
                     ),

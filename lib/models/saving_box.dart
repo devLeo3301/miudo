@@ -85,6 +85,52 @@ class SavingBox {
     return (balanceCents / goalCents).clamp(0.0, 1.0).toDouble();
   }
 
+  /// Remaining amount needed to hit [goalCents] (0 when no goal or already reached).
+  int get remainingToGoalCents {
+    if (goalCents <= 0) return 0;
+    final diff = goalCents - balanceCents;
+    return diff > 0 ? diff : 0;
+  }
+
+  /// Estimated number of [period] cycles remaining to hit [goalCents].
+  /// Returns `0` when already reached, or `null` when no goal/allocation is set.
+  int? get estimatedPeriodsToGoal {
+    if (goalCents <= 0) return null;
+    if (remainingToGoalCents == 0) return 0;
+    if (allocationCents <= 0) return null;
+    return (remainingToGoalCents / allocationCents).ceil();
+  }
+
+  SavingBox copyWith({
+    String? id,
+    String? name,
+    BoxIconKind? icon,
+    int? allocationCents,
+    IncomeFrequency? period,
+    int? balanceCents,
+    int? goalCents,
+    String? assigneeUid,
+    String? billId,
+    bool? isReplacement,
+    int? intervalCount,
+    String? createdBy,
+  }) {
+    return SavingBox(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      icon: icon ?? this.icon,
+      allocationCents: allocationCents ?? this.allocationCents,
+      period: period ?? this.period,
+      balanceCents: balanceCents ?? this.balanceCents,
+      goalCents: goalCents ?? this.goalCents,
+      assigneeUid: assigneeUid ?? this.assigneeUid,
+      billId: billId ?? this.billId,
+      isReplacement: isReplacement ?? this.isReplacement,
+      intervalCount: intervalCount ?? this.intervalCount,
+      createdBy: createdBy ?? this.createdBy,
+    );
+  }
+
   Map<String, dynamic> toWriteMap() => <String, dynamic>{
         'name': name,
         'iconKey': icon.key,

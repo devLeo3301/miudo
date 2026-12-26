@@ -1,7 +1,10 @@
+import '../../models/plan_deposit.dart';
 import '../../models/bill.dart';
 import '../../models/credit_card.dart';
 import '../../models/family.dart';
+import '../../models/family_activity.dart';
 import '../../models/income_entry.dart';
+import '../../models/monthly_override.dart';
 import '../../models/saving_box.dart';
 import '../../models/user_profile.dart';
 import '../../utils/month_planner.dart';
@@ -16,14 +19,21 @@ class ShellData {
     required this.boxes,
     this.cards = const <CreditCard>[],
     this.incomes = const <IncomeEntry>[],
-  }) : plan = MonthPlanner.build(
-          profile: profile,
-          family: family,
-          members: members,
-          bills: bills,
-          boxes: boxes,
-          cards: cards,
-        );
+    this.activities = const <FamilyActivity>[],
+    this.monthlyOverrides = const <String, MonthlyOverride>{},
+    MonthPlan? planOverride,
+    this.loadPlans,
+    this.planDeposits = const <PlanDeposit>[],
+  }) : plan =
+           planOverride ??
+           MonthPlanner.build(
+             profile: profile,
+             family: family,
+             members: members,
+             bills: bills,
+             boxes: boxes,
+             cards: cards,
+           );
 
   final UserProfile profile;
   final Family family;
@@ -32,10 +42,17 @@ class ShellData {
   final List<SavingBox> boxes;
   final List<CreditCard> cards;
   final List<IncomeEntry> incomes;
+  final List<FamilyActivity> activities;
+  final Map<String, MonthlyOverride> monthlyOverrides;
   final MonthPlan plan;
+  final List<PlanDeposit> planDeposits;
+  final Future<Map<String, dynamic>> Function(int year, int month)? loadPlans;
 
   int get familyMonthlyIncomeCents =>
       members.fold<int>(0, (sum, m) => sum + m.monthlyIncomeCents);
+
+  int get familyWeeklyIncomeCents =>
+      members.fold<int>(0, (sum, m) => sum + m.weeklyIncomeCents);
 
   String memberName(String uid) {
     for (final m in members) {

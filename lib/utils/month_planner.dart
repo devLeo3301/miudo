@@ -84,6 +84,8 @@ class WeekSeparationItem {
   final int totalProgressAfterCents;
 }
 
+enum PlanHealthStatus { healthy, attention, critical }
+
 class WeekPlan {
   const WeekPlan({
     required this.week,
@@ -99,6 +101,7 @@ class WeekPlan {
     required this.separations,
     required this.billsDue,
     required this.belowMinimum,
+    this.boxAmountsById = const <String, int>{},
   });
 
   final int week;
@@ -114,8 +117,17 @@ class WeekPlan {
   final List<WeekSeparationItem> separations;
   final List<PlannedBill> billsDue;
   final bool belowMinimum;
+  final Map<String, int> boxAmountsById;
 
   String get rangeLabel => calendarWeek.shortRangeLabel;
+
+  /// Total still needed to separate in this week (excludes already-covered items).
+  int get remainingSeparationsCents => separations
+      .where((s) => !s.isAlreadyCovered)
+      .fold<int>(0, (sum, s) => sum + s.amountCents);
+
+  /// Safe-to-spend average per day during this week (0 when negative/zero).
+  int get dailyFreeCents => freeCents <= 0 ? 0 : freeCents ~/ 7;
 }
 
 class MonthPlan {
@@ -161,6 +173,53 @@ class MonthPlan {
 
   bool get isWeekly => frequency == IncomeFrequency.weekly;
   bool get hasNothingPlanned => bills.isEmpty && boxes.isEmpty;
+
+  /// Total committed in the month (auto-deducted bills + bills to pay + boxes).
+  int get committedCents => autoDeductedCents + billsCents + boxesCents;
+
+  /// Ratio of monthly income already committed (`0.0` when income <= 0).
+  double get commitmentRatio =>
+      CurrencyUtils.ratioOf(committedCents, monthlyIncomeCents);
+
+  /// Ratio of monthly income directed to savings boxes and next-month reserves.
+  double get savingsRate => CurrencyUtils.ratioOf(
+        boxesCents + nextMonthReserveTotalCents,
+        monthlyIncomeCents,
+      );
+
+  int get paidBillsCount => bills.where((b) => b.isPaidThisMonth).length;
+  int get pendingBillsCount => bills.where((b) => !b.isPaidThisMonth).length;
+
+  /// Non-auto pending bills ordered by due day.
+  List<PlannedBill> get upcomingPendingBills {
+    final list = bills
+        .where((b) => !b.isPaidThisMonth && !b.autoDeducted)
+        .toList();
+    list.sort((a, b) => a.bill.dueDay.compareTo(b.bill.dueDay));
+    return list;
+  }
+
+  /// Safe-to-spend average per day (weekly/7 for weekly income, monthly/daysInMonth otherwise).
+  int get dailyFreeCents {
+    if (isWeekly) {
+      return freeWeeklyCents <= 0 ? 0 : freeWeeklyCents ~/ 7;
+    }
+    final daysInMonth = DateTime(year, month + 1, 0).day;
+    return freeMonthlyCents <= 0 ? 0 : freeMonthlyCents ~/ daysInMonth;
+  }
+
+  /// Overall financial health indicator for the current plan.
+  PlanHealthStatus get healthStatus {
+    final hasNegativeActiveWeek =
+        isWeekly && weeks.any((w) => !w.isPastWeek && w.freeCents < 0);
+    if (freeMonthlyCents < 0 || hasNegativeActiveWeek) {
+      return PlanHealthStatus.critical;
+    }
+    if (belowMinimum || commitmentRatio > 0.85) {
+      return PlanHealthStatus.attention;
+    }
+    return PlanHealthStatus.healthy;
+  }
 }
 
 class MonthPlanner {
@@ -177,48 +236,51 @@ class MonthPlanner {
     if (indices.isEmpty || totalCents <= 0) {
       return const <int, int>{};
     }
-    if (indices.length == 1) {
-      return <int, int>{indices.first: totalCents};
-    }
-
-    final weights = <int, int>{
-      for (final i in indices) i: max(0, capacities[i]),
-    };
-    final totalWeight = weights.values.fold<int>(0, (s, v) => s + v);
-
-    final raw = <int, int>{};
-    if (totalWeight > 0) {
-      var assigned = 0;
-      for (var pos = 0; pos < indices.length; pos++) {
-        final idx = indices[pos];
-        final part = pos == indices.length - 1
-            ? totalCents - assigned
-            : (totalCents * weights[idx]! / totalWeight).round();
-        raw[idx] = max(0, part);
-        assigned += raw[idx]!;
-      }
-    } else {
-      final base = totalCents ~/ indices.length;
-      final rem = totalCents - (base * indices.length);
-      for (var pos = 0; pos < indices.length; pos++) {
-        raw[indices[pos]] = base + (pos == indices.length - 1 ? rem : 0);
-      }
-    }
-
-    final rounded = <int, int>{};
+    final allocation = <int, int>{for (final i in indices) i: 0};
     var remaining = totalCents;
-    for (var pos = 0; pos < indices.length; pos++) {
-      final idx = indices[pos];
-      if (pos == indices.length - 1) {
-        rounded[idx] = max(0, remaining);
-      } else {
-        final desired = raw[idx]!;
-        final whole = min(remaining, _wholeRealCeiling(desired));
-        rounded[idx] = whole;
-        remaining -= whole;
+
+    // Treat each week's available room as a hard ceiling. Repeatedly split
+    // the remaining amount by the room in each week, saturate full weeks,
+    // and redistribute only into weeks that still have capacity.
+    while (remaining > 0) {
+      final available = <int, int>{
+        for (final i in indices)
+          if (max(0, capacities[i] - allocation[i]!) > 0)
+            i: max(0, capacities[i] - allocation[i]!),
+      };
+      if (available.isEmpty) break;
+
+      final totalRoom = available.values.fold<int>(0, (sum, v) => sum + v);
+      final roundTarget = min(remaining, totalRoom);
+      var assignedThisRound = 0;
+      final ordered = available.keys.toList()..sort();
+      for (var pos = 0; pos < ordered.length; pos++) {
+        final i = ordered[pos];
+        final proposed = pos == ordered.length - 1
+            ? roundTarget - assignedThisRound
+            : (roundTarget * available[i]! / totalRoom).floor();
+        final amount = min(available[i]!, proposed);
+        allocation[i] = allocation[i]! + amount;
+        assignedThisRound += amount;
       }
+      remaining -= assignedThisRound;
+
+      // Distribute rounding cents in a stable order, without crossing a cap.
+      if (remaining > 0) {
+        for (final i in ordered) {
+          if (remaining == 0) break;
+          if (allocation[i]! < capacities[i]) {
+            allocation[i] = allocation[i]! + 1;
+            remaining--;
+          }
+        }
+      }
+      if (assignedThisRound == 0 && remaining > 0) break;
     }
-    return rounded;
+    return <int, int>{
+      for (final entry in allocation.entries)
+        if (entry.value > 0) entry.key: entry.value,
+    };
   }
 
   static MonthPlan build({
@@ -231,6 +293,8 @@ class MonthPlanner {
     DateTime? referenceDate,
     int? targetYear,
     int? targetMonth,
+    bool spreadEvenly = false,
+    Map<String, int> billMaxWeeks = const <String, int>{},
   }) {
     final now = referenceDate ?? DateTime.now();
     final owner = WeekCalendar.ownerMonthOf(now);
@@ -250,6 +314,8 @@ class MonthPlanner {
         owner: owner,
         year: year,
         month: month,
+        spreadEvenly: spreadEvenly,
+        billMaxWeeks: billMaxWeeks,
       );
     }
 
@@ -274,98 +340,85 @@ class MonthPlanner {
         month: cursor.month,
       );
 
-      final currentAddedByBill = <String, int>{};
       final nextReserveByBox = <String, int>{};
       if (stepPlan.isWeekly) {
         for (final w in stepPlan.weeks) {
           if (w.isPastWeek) continue;
           for (final sep in w.separations) {
-            if (sep.isNextMonthReserve) {
-              if (sep.boxId.isNotEmpty) {
-                nextReserveByBox[sep.boxId] =
-                    (nextReserveByBox[sep.boxId] ?? 0) + sep.amountCents;
-              }
-            } else if (sep.billId.isNotEmpty) {
-              currentAddedByBill[sep.billId] =
-                  (currentAddedByBill[sep.billId] ?? 0) + sep.amountCents;
+            if (sep.isNextMonthReserve && sep.boxId.isNotEmpty) {
+              nextReserveByBox[sep.boxId] =
+                  (nextReserveByBox[sep.boxId] ?? 0) + sep.amountCents;
             }
           }
         }
       }
 
-      final boxBalanceById = <String, int>{
-        for (final b in projectedBoxes) b.id: b.balanceCents,
+      final billById = <String, Bill>{for (final b in projectedBills) b.id: b};
+      final plannedShareByBillId = <String, int>{
+        for (final pb in stepPlan.bills) pb.bill.id: pb.shareCents,
       };
 
-      projectedBills = projectedBills.map((bill) {
-        if (!bill.isGoal && !bill.isInstallment) {
-          return bill;
-        }
-        if (bill.isPaidFor(cursor.year, cursor.month) ||
-            bill.remainingDebtCents <= 0) {
-          return bill;
-        }
-        final plannedAdded = stepPlan.isWeekly
-            ? (currentAddedByBill[bill.id] ?? 0) +
-                (boxBalanceById[bill.linkedBoxId] ?? 0)
-            : bill.effectiveMonthlyAmountCents;
-        final contribution = min(bill.remainingDebtCents, plannedAdded);
-        if (contribution <= 0) {
-          return bill;
-        }
-        return Bill(
-          id: bill.id,
-          name: bill.name,
-          category: bill.category,
-          amountCents: bill.amountCents,
-          dueDay: bill.dueDay,
-          assigneeUid: bill.assigneeUid,
-          autoDeduct: bill.autoDeduct,
-          paidWeek: bill.paidWeek,
-          isVariable: bill.isVariable,
-          amountInputDay: bill.amountInputDay,
-          isInstallment: bill.isInstallment,
-          isGoal: bill.isGoal,
-          goalMonths: bill.goalMonths,
-          totalDebtCents: bill.totalDebtCents,
-          downPaymentCents: bill.downPaymentCents,
-          paidInstallmentsCents: bill.paidInstallmentsCents + contribution,
-          paidMonths: bill.paidMonths,
-          createdBy: bill.createdBy,
-        );
-      }).toList(growable: false);
+      projectedBills = projectedBills
+          .map((bill) {
+            if (!bill.isGoal && !bill.isInstallment) {
+              return bill;
+            }
+            if (bill.isPaidFor(cursor.year, cursor.month) ||
+                bill.remainingDebtCents <= 0) {
+              return bill;
+            }
+            // Advance by the FULL family monthly installment/goal amount (not just
+            // one member's share) so future months accurately subtract the full
+            // paid installment (e.g. R$ 1.000 for PS5) from remaining debt.
+            final contribution = min(
+              bill.remainingDebtCents,
+              bill.effectiveMonthlyAmountCents,
+            );
+            if (contribution <= 0) {
+              return bill;
+            }
+            return bill.copyWith(
+              paidInstallmentsCents: bill.paidInstallmentsCents + contribution,
+            );
+          })
+          .toList(growable: false);
 
-      projectedBoxes = projectedBoxes.map((box) {
-        if (box.isBillBox) {
-          return SavingBox(
-            id: box.id,
-            name: box.name,
-            icon: box.icon,
-            allocationCents: box.allocationCents,
-            period: box.period,
-            balanceCents: nextReserveByBox[box.id] ?? 0,
-            goalCents: box.goalCents,
-            assigneeUid: box.assigneeUid,
-            billId: box.billId,
-            createdBy: box.createdBy,
-          );
-        }
-        final monthlyAdd = box.period == IncomeFrequency.weekly
-            ? box.allocationCents * stepPlan.weeks.where((w) => !w.isPastWeek).length
-            : box.allocationCents;
-        return SavingBox(
-          id: box.id,
-          name: box.name,
-          icon: box.icon,
-          allocationCents: box.allocationCents,
-          period: box.period,
-          balanceCents: box.balanceCents + monthlyAdd,
-          goalCents: box.goalCents,
-          assigneeUid: box.assigneeUid,
-          billId: box.billId,
-          createdBy: box.createdBy,
-        );
-      }).toList(growable: false);
+      projectedBoxes = projectedBoxes
+          .map((box) {
+            if (box.isBillBox) {
+              // Next month starts with ONLY the next-month reserve saved after the
+              // due date (0 for installments/bills without next-month reserve like PS5).
+              // Scale shared bill reserves back up to the full family total so the
+              // next month's proportional share doesn't double-discount it.
+              final myReserve = nextReserveByBox[box.id] ?? 0;
+              var familyReserve = myReserve;
+              final linkedBill = billById[box.billId];
+              final alreadyPaid =
+                  linkedBill?.isPaidFor(cursor.year, cursor.month) ?? false;
+              if (myReserve > 0 &&
+                  linkedBill != null &&
+                  linkedBill.assigneeUid.isEmpty) {
+                final myBillShare = plannedShareByBillId[linkedBill.id] ?? 0;
+                final fullBill = linkedBill.effectiveMonthlyAmountCents;
+                if (myBillShare > 0 && fullBill > myBillShare) {
+                  familyReserve = min(
+                    fullBill,
+                    (myReserve * fullBill / myBillShare).round(),
+                  );
+                }
+              }
+              final nextBalance = alreadyPaid
+                  ? max(box.balanceCents, familyReserve)
+                  : familyReserve;
+              return box.copyWith(balanceCents: nextBalance);
+            }
+            final monthlyAdd = box.period == IncomeFrequency.weekly
+                ? box.allocationCents *
+                      stepPlan.weeks.where((w) => !w.isPastWeek).length
+                : box.allocationCents;
+            return box.copyWith(balanceCents: box.balanceCents + monthlyAdd);
+          })
+          .toList(growable: false);
     }
 
     return _buildSingleMonth(
@@ -379,6 +432,8 @@ class MonthPlanner {
       owner: owner,
       year: year,
       month: month,
+      spreadEvenly: spreadEvenly,
+      billMaxWeeks: billMaxWeeks,
     );
   }
 
@@ -393,6 +448,8 @@ class MonthPlanner {
     required ({int year, int month}) owner,
     required int year,
     required int month,
+    bool spreadEvenly = false,
+    Map<String, int> billMaxWeeks = const <String, int>{},
   }) {
     final calendarWeeks = WeekCalendar.weeksOfMonth(year, month);
     final weekCount = calendarWeeks.length;
@@ -403,12 +460,43 @@ class MonthPlanner {
       for (final m in members) m.uid: m.monthlyIncomeCents,
     };
     incomes[profile.uid] = profile.monthlyIncomeCents;
-    final totalIncome = incomes.values.fold<int>(0, (sum, v) => sum + v);
     final myMonthly = profile.monthlyIncomeCents;
+
+    // Subtract each member's exclusive/auto-deducted bills (e.g. Rent paid solo
+    // by one member) before computing proportional shares of shared family bills,
+    // so both members end every week balanced and positive!
+    final exclusiveBillsByUid = <String, int>{};
+    for (final bill in bills) {
+      if (bill.isInstallmentPaidOff || bill.assigneeUid.isEmpty) continue;
+      final amt = bill.effectiveMonthlyAmountCents;
+      if (amt <= 0) continue;
+      exclusiveBillsByUid[bill.assigneeUid] =
+          (exclusiveBillsByUid[bill.assigneeUid] ?? 0) + amt;
+    }
+    final netIncomes = <String, int>{
+      for (final entry in incomes.entries)
+        entry.key: max(0, entry.value - (exclusiveBillsByUid[entry.key] ?? 0)),
+    };
+    final totalNetIncome = netIncomes.values.fold<int>(0, (sum, v) => sum + v);
+    final myNetMonthly = netIncomes[profile.uid] ?? myMonthly;
+    final totalIncome = incomes.values.fold<int>(0, (sum, v) => sum + v);
 
     int share(int amount, String assigneeUid) {
       if (assigneeUid.isNotEmpty) {
         return assigneeUid == profile.uid ? amount : 0;
+      }
+      if (family.isCustomSplit) {
+        final totalPct = family.memberSplitPercents.values.fold<int>(
+          0,
+          (sum, v) => sum + v,
+        );
+        if (totalPct > 0) {
+          final myPct = family.memberSplitPercents[profile.uid] ?? 0;
+          return (amount * myPct / totalPct).round();
+        }
+      }
+      if (totalNetIncome > 0) {
+        return (amount * myNetMonthly / totalNetIncome).round();
       }
       if (totalIncome > 0) {
         return (amount * myMonthly / totalIncome).round();
@@ -453,6 +541,11 @@ class MonthPlanner {
       }
       final mine = share(monthlyAmount, bill.assigneeUid);
       if (mine > 0) {
+        final rawBoxBal = linkedBox?.balanceCents ?? 0;
+        // For shared bills, each member gets credit only for their proportional
+        // share of the shared caixinha balance so the family never double-counts
+        // existing savings (e.g. R$ 385 already saved -> Leo gets 600/1100, wife gets 500/1100).
+        final myBoxBal = bill.isShared ? share(rawBoxBal, '') : rawBoxBal;
         plannedBills.add(
           PlannedBill(
             bill: bill,
@@ -460,7 +553,7 @@ class MonthPlanner {
             autoDeducted: false,
             isPaidThisMonth: paid,
             boxId: linkedBox?.id ?? bill.linkedBoxId,
-            boxBalanceCents: linkedBox?.balanceCents ?? 0,
+            boxBalanceCents: myBoxBal,
           ),
         );
       }
@@ -483,6 +576,10 @@ class MonthPlanner {
       }
       final linkedBox = billBoxByBillId[card.linkedBoxId];
       final paid = card.isPaidFor(year, month);
+      final rawCardBoxBal = linkedBox?.balanceCents ?? 0;
+      final myCardBoxBal = card.isShared
+          ? share(rawCardBoxBal, '')
+          : rawCardBoxBal;
       plannedBills.add(
         PlannedBill(
           bill: Bill(
@@ -499,7 +596,7 @@ class MonthPlanner {
           autoDeducted: false,
           isPaidThisMonth: paid,
           boxId: linkedBox?.id ?? card.linkedBoxId,
-          boxBalanceCents: linkedBox?.balanceCents ?? 0,
+          boxBalanceCents: myCardBoxBal,
         ),
       );
     }
@@ -570,25 +667,63 @@ class MonthPlanner {
     final billsToPay = plannedBills
         .where((b) => !b.autoDeducted && !b.isPaidThisMonth)
         .fold<int>(0, (sum, b) => sum + b.remainingCents);
-    final boxesMonthly =
-        plannedBoxes.fold<int>(0, (sum, b) => sum + b.monthlyCents);
+    final boxesMonthly = plannedBoxes.fold<int>(
+      0,
+      (sum, b) => sum + b.monthlyCents,
+    );
 
     final net = myMonthly - autoDeducted;
     final freeMonthly = net - billsToPay - boxesMonthly;
-    final freeWeekly =
-        CurrencyUtils.toWeeklyCents(freeMonthly, IncomeFrequency.monthly);
-    final minWeekly = family.minWeeklyFreeCents;
+    final freeWeekly = CurrencyUtils.toWeeklyCents(
+      freeMonthly,
+      IncomeFrequency.monthly,
+    );
+    final minWeekly = share(family.minWeeklyFreeCents, '');
 
     /// Returns the LAST week index whose Sunday (`end`) is strictly BEFORE
     /// `dueDate`, so the user always separates the money BEFORE the due date
     /// and never pays late/interest (e.g., due 01/01 -> must be ready by Week 4
     /// ending 27/12, NOT Week 5 ending 03/01!).
+    DateTime paydayDateForWeek(int weekIdx) {
+      if (profile.paydayOfWeek >= 1 && profile.paydayOfWeek <= 7) {
+        return calendarWeeks[weekIdx].start.add(
+          Duration(days: profile.paydayOfWeek - 1),
+        );
+      }
+      return calendarWeeks[weekIdx].end;
+    }
+
     int safeSeparationWeekIndexFor(Bill bill) {
       final lastDay = DateTime(year, month + 1, 0).day;
       final dueDate = DateTime(year, month, min(bill.dueDay, lastDay));
+      if (billMaxWeeks.isNotEmpty) {
+        final lower = bill.name.trim().toLowerCase();
+        for (final entry in billMaxWeeks.entries) {
+          if (lower == entry.key || lower.contains(entry.key)) {
+            final requestedIdx = (entry.value - 1).clamp(0, weekCount - 1);
+            for (var i = requestedIdx; i >= 0; i--) {
+              if (!paydayDateForWeek(i).isAfter(dueDate)) {
+                return i;
+              }
+            }
+            return requestedIdx;
+          }
+        }
+      }
       for (var i = weekCount - 1; i >= 0; i--) {
-        if (calendarWeeks[i].end.isBefore(dueDate)) {
-          return i;
+        if (profile.paydayOfWeek >= 1 && profile.paydayOfWeek <= 7) {
+          if (!paydayDateForWeek(i).isAfter(dueDate)) {
+            return i;
+          }
+        } else {
+          if (spreadEvenly &&
+              (bill.isGoal || bill.isInstallment) &&
+              !calendarWeeks[i].start.isAfter(dueDate)) {
+            return i;
+          }
+          if (calendarWeeks[i].end.isBefore(dueDate)) {
+            return i;
+          }
         }
       }
       return 0;
@@ -607,14 +742,31 @@ class MonthPlanner {
       return weekCount - 1;
     }
 
+    /// Returns the LAST week index that starts AND ends inside [month].
+    /// A week that spills into the next month (e.g. 28/12–03/01) is NOT
+    /// treated as the last week of the month for auto-deducted bills.
+    int lastFullWeekIndexOfMonth() {
+      for (var i = weekCount - 1; i >= 0; i--) {
+        if (calendarWeeks[i].start.month == month &&
+            calendarWeeks[i].end.month == month) {
+          return i;
+        }
+      }
+      return weekCount - 1;
+    }
+
     int autoDeductWeekIndexFor(Bill bill) {
       if (bill.paidWeek >= 4) {
-        return weekCount - 1;
+        return lastFullWeekIndexOfMonth();
       }
       if (bill.paidWeek >= 1) {
         return min(bill.paidWeek - 1, weekCount - 1);
       }
-      return dueWeekIndexFor(bill);
+      final dueIdx = dueWeekIndexFor(bill);
+      if (calendarWeeks[dueIdx].end.month != month) {
+        return lastFullWeekIndexOfMonth();
+      }
+      return dueIdx;
     }
 
     final isWeekly = profile.incomeFrequency == IncomeFrequency.weekly;
@@ -624,8 +776,7 @@ class MonthPlanner {
     if (isWeekly) {
       // Only plan from the current week forward when viewing the current month.
       // Past weeks (w < activeStartWeek) receive zero new separations.
-      final isViewingCurrentMonth =
-          year == owner.year && month == owner.month;
+      final isViewingCurrentMonth = year == owner.year && month == owner.month;
       final isViewingPastMonth =
           year < owner.year || (year == owner.year && month < owner.month);
       final activeStartWeek = isViewingPastMonth
@@ -633,8 +784,9 @@ class MonthPlanner {
           : (isViewingCurrentMonth ? currentWeekIdx : 0);
 
       final autoPerWeek = List<int>.filled(weekCount, 0);
-      for (final line
-          in plannedBills.where((b) => b.autoDeducted && !b.isPaidThisMonth)) {
+      for (final line in plannedBills.where(
+        (b) => b.autoDeducted && !b.isPaidThisMonth,
+      )) {
         final wIdx = autoDeductWeekIndexFor(line.bill);
         if (wIdx >= activeStartWeek) {
           autoPerWeek[wIdx] += line.shareCents;
@@ -661,28 +813,90 @@ class MonthPlanner {
             ? 0
             : max(0, weekIncomePerWeek[w] - autoPerWeek[w]),
       );
-      final fundedWeeks = <int>[
-        for (var w = activeStartWeek; w < weekCount; w++)
-          if (netPerWeek[w] > 0) w,
-      ];
-      final activeWeeks = fundedWeeks.isEmpty
-          ? <int>[for (var w = activeStartWeek; w < weekCount; w++) w]
-          : fundedWeeks;
+
+      // Determine each family member's net weekly income per week so that if
+      // one member has R$ 0 net in a week (e.g. paying Rent via autoDeduct in
+      // Week 4), they separate R$ 0 in boxes and the remaining funded member(s)
+      // cover 100% of the shared family boxes for that week!
+      final memberAutoByWeek = <String, List<int>>{
+        for (final uid in incomes.keys) uid: List<int>.filled(weekCount, 0),
+      };
+      for (final bill in bills) {
+        if (bill.isInstallmentPaidOff ||
+            !bill.autoDeduct ||
+            bill.assigneeUid.isEmpty ||
+            bill.isPaidFor(year, month)) {
+          continue;
+        }
+        final targetList = memberAutoByWeek[bill.assigneeUid];
+        if (targetList == null) continue;
+        final wIdx = autoDeductWeekIndexFor(bill);
+        if (wIdx >= activeStartWeek && wIdx < weekCount) {
+          targetList[wIdx] += bill.effectiveMonthlyAmountCents;
+        }
+      }
+      final memberWeeklyGross = <String, int>{
+        for (final m in members)
+          m.uid: m.incomeFrequency == IncomeFrequency.weekly
+              ? m.incomeCents
+              : (m.monthlyIncomeCents / max(1, weekCount)).round(),
+      };
+      memberWeeklyGross[profile.uid] = profile.incomeCents;
 
       final boxesPerWeek = List<int>.filled(weekCount, 0);
-      for (final b in plannedBoxes) {
-        if (b.box.period == IncomeFrequency.weekly) {
-          for (final w in activeWeeks) {
-            boxesPerWeek[w] += b.shareCents;
+      final boxAmountsPerWeek = List<Map<String, int>>.generate(
+        weekCount,
+        (_) => <String, int>{},
+      );
+
+      for (var w = activeStartWeek; w < weekCount; w++) {
+        // If THIS user has R$ 0 net income in week w (e.g. paying Rent),
+        // do NOT assign any caixinha separations in this week.
+        if (netPerWeek[w] <= 0) continue;
+
+        final fundedUidsInWeek = <String>[];
+        for (final uid in incomes.keys) {
+          final gross = uid == profile.uid
+              ? weekIncomePerWeek[w]
+              : (memberWeeklyGross[uid] ?? 0);
+          final auto = memberAutoByWeek[uid]?[w] ?? 0;
+          if (gross - auto > 0) {
+            fundedUidsInWeek.add(uid);
           }
-        } else {
-          final dist = _distributeBalanced(
-            b.shareCents,
-            activeWeeks,
-            netPerWeek,
-          );
-          for (final entry in dist.entries) {
-            boxesPerWeek[entry.key] += entry.value;
+        }
+        final allFunded = fundedUidsInWeek.length >= incomes.length;
+        final fundedNetSum = fundedUidsInWeek.fold<int>(
+          0,
+          (sum, uid) => sum + (netIncomes[uid] ?? incomes[uid] ?? 0),
+        );
+
+        for (final b in plannedBoxes) {
+          int perWeek;
+          if (b.box.assigneeUid.isNotEmpty) {
+            perWeek = b.box.period == IncomeFrequency.weekly
+                ? b.shareCents
+                : (b.shareCents / weekCount).round();
+          } else {
+            final fullFamilyWeekly = b.box.period == IncomeFrequency.weekly
+                ? b.box.allocationCents
+                : (b.box.allocationCents / weekCount).round();
+            if (allFunded) {
+              perWeek = b.box.period == IncomeFrequency.weekly
+                  ? b.shareCents
+                  : (b.shareCents / weekCount).round();
+            } else if (fundedUidsInWeek.length <= 1) {
+              // Only this member has income in week w -> cover 100% of shared boxes
+              perWeek = fullFamilyWeekly;
+            } else if (fundedNetSum > 0) {
+              perWeek = (fullFamilyWeekly * myNetMonthly / fundedNetSum)
+                  .round();
+            } else {
+              perWeek = (fullFamilyWeekly / fundedUidsInWeek.length).round();
+            }
+          }
+          if (perWeek > 0) {
+            boxAmountsPerWeek[w][b.box.id] = perWeek;
+            boxesPerWeek[w] += perWeek;
           }
         }
       }
@@ -694,8 +908,10 @@ class MonthPlanner {
             : weekIncomePerWeek[w] - autoPerWeek[w] - boxesPerWeek[w],
       );
 
-      final separationsPerWeek =
-          List<List<WeekSeparationItem>>.generate(weekCount, (_) => []);
+      final separationsPerWeek = List<List<WeekSeparationItem>>.generate(
+        weekCount,
+        (_) => [],
+      );
       final duePerWeek = List<List<PlannedBill>>.generate(weekCount, (_) => []);
 
       final orderedBills = plannedBills.where((b) => !b.autoDeducted).toList()
@@ -710,13 +926,17 @@ class MonthPlanner {
         final dueIdx = dueWeekIndexFor(line.bill);
         final safeIdx = safeSeparationWeekIndexFor(line.bill);
         final lastDayThisMonth = DateTime(year, month + 1, 0).day;
-        final dueDateThisMonth =
-            DateTime(year, month, min(line.bill.dueDay, lastDayThisMonth));
+        final dueDateThisMonth = DateTime(
+          year,
+          month,
+          min(line.bill.dueDay, lastDayThisMonth),
+        );
         // If dueDate falls before Week 1 of this month (e.g. 01/01 when Jan
         // Week 1 starts on 04/01), that due date actually belonged to the last
         // week of the previous month (Dec Week 5: 28/12–03/01), not Jan Week 1!
-        final dueBelongsToPrevMonth =
-            dueDateThisMonth.isBefore(calendarWeeks.first.start);
+        final dueBelongsToPrevMonth = dueDateThisMonth.isBefore(
+          calendarWeeks.first.start,
+        );
 
         var payWeekIdx = dueIdx;
         bool isInvoiceOpenByWeek(int wIdx) {
@@ -725,7 +945,11 @@ class MonthPlanner {
             // No open-day restriction, or opens in the previous month.
             return true;
           }
-          final openDate = DateTime(year, month, min(openDay, lastDayThisMonth));
+          final openDate = DateTime(
+            year,
+            month,
+            min(openDay, lastDayThisMonth),
+          );
           return !calendarWeeks[wIdx].end.isBefore(openDate);
         }
 
@@ -778,9 +1002,14 @@ class MonthPlanner {
               );
             }
           } else {
+            final forceSpread =
+                spreadEvenly &&
+                (line.bill.isGoal || line.bill.isInstallment) &&
+                candidates.length > 1;
             final canPayWholeInDueWeek =
+                !forceSpread &&
                 candidates.contains(effectiveDueIdx) &&
-                    (freeTracker[effectiveDueIdx] - remaining) >= minWeekly;
+                (freeTracker[effectiveDueIdx] - remaining) >= minWeekly;
 
             final Map<int, int> currentAlloc;
             if (canPayWholeInDueWeek) {
@@ -799,12 +1028,21 @@ class MonthPlanner {
               );
             }
 
-            final nonZeroWeeks = currentAlloc.entries
-                .where((e) => e.value > 0)
-                .toList()
-              ..sort((a, b) => a.key.compareTo(b.key));
+            final nonZeroWeeks =
+                currentAlloc.entries.where((e) => e.value > 0).toList()
+                  ..sort((a, b) => a.key.compareTo(b.key));
 
             var runningExpected = line.boxBalanceCents;
+            final fullBillAmount = line.bill.effectiveMonthlyAmountCents;
+            final rawFamilyBoxBal =
+                billBoxByBillId[line.bill.id]?.balanceCents ?? 0;
+            final isSharedBill =
+                line.bill.assigneeUid.isEmpty &&
+                line.shareCents > 0 &&
+                fullBillAmount > line.shareCents;
+            var familyRunning = isSharedBill
+                ? rawFamilyBoxBal
+                : runningExpected;
             final baseProgress = (line.bill.isGoal || line.bill.isInstallment)
                 ? line.bill.downPaymentCents + line.bill.paidInstallmentsCents
                 : 0;
@@ -813,8 +1051,22 @@ class MonthPlanner {
                 : 0;
             for (var pos = 0; pos < nonZeroWeeks.length; pos++) {
               final entry = nonZeroWeeks[pos];
-              final beforeThisWeek = runningExpected;
+              final beforeThisWeek = familyRunning;
               runningExpected += entry.value;
+              if (isSharedBill) {
+                if (pos == nonZeroWeeks.length - 1) {
+                  familyRunning = max(familyRunning, fullBillAmount);
+                } else {
+                  final familyStep =
+                      (entry.value * fullBillAmount / line.shareCents).round();
+                  familyRunning = min(
+                    fullBillAmount,
+                    familyRunning + familyStep,
+                  );
+                }
+              } else {
+                familyRunning = runningExpected;
+              }
               freeTracker[entry.key] -= entry.value;
               if (runningExpected >= line.shareCents &&
                   isInvoiceOpenByWeek(entry.key) &&
@@ -833,26 +1085,29 @@ class MonthPlanner {
                   boxId: line.boxId,
                   billId: line.bill.id,
                   currentBoxBalanceCents: beforeThisWeek,
-                  expectedBoxBalanceCents: runningExpected,
+                  expectedBoxBalanceCents: familyRunning,
                   isAlreadyCovered: false,
                   isGoal: line.bill.isGoal,
                   isInstallment: line.bill.isInstallment,
                   totalTargetCents: targetCents,
-                  totalProgressAfterCents: baseProgress + runningExpected,
+                  totalProgressAfterCents: targetCents > 0
+                      ? min(targetCents, baseProgress + familyRunning)
+                      : 0,
                 ),
               );
             }
           }
         }
-        if (!dueBelongsToPrevMonth) {
-          duePerWeek[payWeekIdx].add(line);
-        }
+        duePerWeek[payWeekIdx].add(line);
 
         // 2. Next-month reserve (only in funded weeks >= activeStartWeek whose
         //    Sunday ends strictly BEFORE next month's due date!)
         final nextMonthDate = DateTime(year, month + 1, 1);
-        final nextLastDay =
-            DateTime(nextMonthDate.year, nextMonthDate.month + 1, 0).day;
+        final nextLastDay = DateTime(
+          nextMonthDate.year,
+          nextMonthDate.month + 1,
+          0,
+        ).day;
         final nextDueDate = DateTime(
           nextMonthDate.year,
           nextMonthDate.month,
@@ -864,7 +1119,9 @@ class MonthPlanner {
               ? activeStartWeek
               : dueIdx + 1,
         );
-        final postDueFunded = line.bill.hasNextMonthInstallment
+        final reservePct = family.nextMonthReservePercent.clamp(0, 100);
+        final postDueFunded =
+            (reservePct > 0 && line.bill.hasNextMonthInstallment)
             ? <int>[
                 for (var w = startReserveWeek; w < weekCount; w++)
                   if (netPerWeek[w] > 0 &&
@@ -873,14 +1130,15 @@ class MonthPlanner {
               ]
             : const <int>[];
         if (postDueFunded.isNotEmpty) {
-          final existingForNext = line.isPaidThisMonth ? line.boxBalanceCents : 0;
-          final remainingForNext = max(0, line.shareCents - existingForNext);
+          final existingForNext = line.isPaidThisMonth
+              ? line.boxBalanceCents
+              : 0;
+          final targetNextTotal = (line.shareCents * reservePct / 100).round();
+          final remainingForNext = max(0, targetNextTotal - existingForNext);
           if (remainingForNext > 0) {
-            final reserveSlice = line.isPaidThisMonth
-                ? _wholeRealCeiling(
-                    (remainingForNext / postDueFunded.length).round(),
-                  )
-                : _wholeRealCeiling((line.shareCents / weekCount).round());
+            final reserveSlice = _wholeRealCeiling(
+              (remainingForNext / postDueFunded.length).round(),
+            );
             if (reserveSlice > 0) {
               var runningNext = existingForNext;
               for (var pos = 0; pos < postDueFunded.length; pos++) {
@@ -891,7 +1149,7 @@ class MonthPlanner {
                 final capped = min(reserveSlice, (realSurplus ~/ 100) * 100);
                 final slice = min(
                   capped,
-                  max(0, line.shareCents - runningNext),
+                  max(0, targetNextTotal - runningNext),
                 );
                 if (slice <= 0) {
                   continue;
@@ -945,14 +1203,15 @@ class MonthPlanner {
               // If nextDueDate (e.g. 01/01) actually falls inside a week of THIS
               // month (e.g. Dec Week 5: 28/12–03/01) and we didn't already schedule
               // it earlier via invoiceOpenDay, place it in that exact week!
-              final nextDueInThisMonthIdx =
-                  WeekCalendar.weekIndexForDate(calendarWeeks, nextDueDate);
+              final nextDueInThisMonthIdx = WeekCalendar.weekIndexForDate(
+                calendarWeeks,
+                nextDueDate,
+              );
               if (nextDueInThisMonthIdx >= 0 &&
                   runningNext >= line.shareCents &&
                   !duePerWeek.any(
                     (list) => list.any(
-                      (d) =>
-                          d.bill.id == line.bill.id && !d.isPaidThisMonth,
+                      (d) => d.bill.id == line.bill.id && !d.isPaidThisMonth,
                     ),
                   )) {
                 duePerWeek[nextDueInThisMonthIdx].add(
@@ -997,6 +1256,7 @@ class MonthPlanner {
             separations: seps,
             billsDue: duePerWeek[w],
             belowMinimum: !isPast && family.setupCompleted && free < minWeekly,
+            boxAmountsById: boxAmountsPerWeek[w],
           ),
         );
       }

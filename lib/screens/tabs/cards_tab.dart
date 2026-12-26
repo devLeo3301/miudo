@@ -845,10 +845,10 @@ class _VisualCreditCard extends StatelessWidget {
   final VoidCallback onTap;
 
   static const _palettes = <List<Color>>[
-    [Color(0xFF24312C), Color(0xFF24312C)],
-    [Color(0xFF176B55), Color(0xFF176B55)],
-    [Color(0xFF465F73), Color(0xFF465F73)],
-    [Color(0xFF46514B), Color(0xFF46514B)],
+    [Color(0xFF141821), Color(0xFF141821)],
+    [Color(0xFF3730A3), Color(0xFF3730A3)],
+    [Color(0xFF334155), Color(0xFF334155)],
+    [Color(0xFF1E293B), Color(0xFF1E293B)],
   ];
 
   @override
@@ -889,13 +889,13 @@ class _VisualCreditCard extends StatelessWidget {
                       vertical: 4,
                     ),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF2DD4BF).withValues(alpha: 0.2),
+                      color: const Color(0xFFA5B4FC).withValues(alpha: 0.2),
                       borderRadius: BorderRadius.circular(99),
                     ),
                     child: const Text(
                       'Paga',
                       style: TextStyle(
-                        color: Color(0xFF5EEAD4),
+                        color: Color(0xFFC7D2FE),
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
                       ),
@@ -998,9 +998,10 @@ class _ActiveCardManagementPanel extends StatelessWidget {
       isCurrentMonth: isCurrentMonth,
       todayDay: DateTime.now().day,
     );
-    final limitRatio = card.limitCents > 0
-        ? (invoiceDueCents / card.limitCents).clamp(0.0, 1.0)
-        : null;
+    final hasLimit = card.limitCents > 0;
+    final limitRatio = hasLimit ? card.limitUtilization : null;
+    final isOverLimit = card.isOverLimit;
+    final availableCents = card.availableLimitCents;
     final monthLabel = '${kMonthNamesPt[invoiceMonth - 1]} $invoiceYear';
 
     return Column(
@@ -1073,12 +1074,40 @@ class _ActiveCardManagementPanel extends StatelessWidget {
                       value: limitRatio.toDouble(),
                       minHeight: 6,
                       backgroundColor: borderOf(context),
+                      color: isOverLimit
+                          ? dangerColorOf(context)
+                          : (limitRatio >= 0.8 ? warnColorOf(context) : null),
                     ),
                   ),
                   const SizedBox(height: 6),
-                  Text(
-                    '${(limitRatio * 100).round()}% do limite de ${CurrencyUtils.formatCents(card.limitCents)}',
-                    style: TextStyle(fontSize: 12, color: mutedOf(context)),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        '${(limitRatio * 100).round()}% do limite usado',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: isOverLimit ? FontWeight.w700 : null,
+                          color: isOverLimit
+                              ? dangerColorOf(context)
+                              : mutedOf(context),
+                          fontFeatures: kTabularFigures,
+                        ),
+                      ),
+                      Text(
+                        isOverLimit
+                            ? 'Limite excedido'
+                            : 'Disponível: ${CurrencyUtils.formatCents(availableCents)}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: isOverLimit
+                              ? dangerColorOf(context)
+                              : positiveColorOf(context),
+                          fontFeatures: kTabularFigures,
+                        ),
+                      ),
+                    ],
                   ),
                 ],
                 const SizedBox(height: 14),

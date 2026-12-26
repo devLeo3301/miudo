@@ -30,6 +30,8 @@ rules_version = '2';
 //      - whatsappPhone: string (optional, 0..20 chars)
 //      - workDaysPerPeriod: int (optional, 0..31; 0 = not set)
 //      - missedWorkDates: list (optional, max 120 items; ISO date strings YYYY-MM-DD)
+//      - paydayOfWeek: int (optional, 0..7; 0 = unset, 1 = Mon .. 7 = Sun)
+//      - paydayOfMonth: int (optional, 0..31; 0 = unset, 1..31 = day of month)
 //
 // 2. Subcollection: /users/{userId}/devices/{deviceId}
 //    Document ID: {deviceId} (1..128 chars, matches ^[a-zA-Z0-9_-]+$)
@@ -60,6 +62,9 @@ rules_version = '2';
 //      - emergencyReserveMonthlyCents: int (optional, 0..100000000000)
 //      - groceryBudgetMonthlyCents: int (optional, 0..100000000000)
 //      - minWeeklyFreeCents: int (optional, 0..100000000000)
+//      - splitMode: string (optional, 'proportional' | 'custom')
+//      - memberSplitPercents: map (optional, max 50 entries; member UID -> percent)
+//      - nextMonthReservePercent: int (optional, 0..100)
 //
 // 4. Subcollection: /families/{familyId}/members/{memberId}
 //    Document ID: {memberId} (must equal member's uid)
@@ -78,6 +83,8 @@ rules_version = '2';
 //      - whatsappPhone: string (optional, 0..20 chars)
 //      - workDaysPerPeriod: int (optional, 0..31; 0 = not set)
 //      - missedWorkDates: list (optional, max 120 items; ISO date strings YYYY-MM-DD)
+//      - paydayOfWeek: int (optional, 0..7; 0 = unset, 1 = Mon .. 7 = Sun)
+//      - paydayOfMonth: int (optional, 0..31; 0 = unset, 1..31 = day of month)
 //      - updatedAt: timestamp (optional)
 //
 // 5. Collection: /family_invites/{inviteCode}
@@ -114,6 +121,7 @@ rules_version = '2';
 //      - isGoal: bool (optional)
 //      - goalMonths: int (optional, 0..10)
 //      - invoiceOpenDay: int (optional, 0..31; 0 = not set, 1..31 = day of month when invoice opens for payment)
+//      - monthlyAmounts: map (optional, max 120 entries; monthKey YYYY-MM -> amountCents)
 //
 // 7. Subcollection: /families/{familyId}/boxes/{boxId} (caixinhas / savings envelopes)
 //    Visibility/Writes: Authenticated members of parent family (delete allowed)
@@ -164,7 +172,42 @@ rules_version = '2';
 //      - createdAt: timestamp (immutable)
 //      - updatedAt: timestamp
 //
-// 10. Document: /app_config/android_release (app release metadata)
+// 10. Subcollection: /families/{familyId}/activities/{activityId} (append-only activity log)
+//     Visibility: Authenticated members of parent family
+//     Writes: Create-only by authenticated family members (uid == request.auth.uid); update/delete denied
+//     Required & Allowed Fields (exact match):
+//       - uid: string (1..128, == request.auth.uid)
+//       - userName: string (1..100)
+//       - type: string (1..60)
+//       - title: string (1..150)
+//       - subtitle: string (0..300)
+//       - amountCents: int (0..100000000000)
+//       - createdAt: timestamp
+//
+// 11. Subcollection: /families/{familyId}/monthly_overrides/{monthKey} (monthly plan confirmations & AI overrides)
+//     Document ID: {monthKey} (e.g., YYYY-MM)
+//     Visibility/Writes: Authenticated members of parent family (create/update validated; delete denied)
+//     Required Fields:
+//       - monthKey: string (required, == monthKey, 1..20 chars)
+//     Optional Fields:
+//       - confirmed: bool (optional)
+//       - confirmedBy: string (optional, == request.auth.uid, 1..128 chars)
+//       - confirmedAt: timestamp (optional)
+//       - billAmountOverrides: map (optional, max 200 entries)
+//       - monthLabel: string (optional, 0..100 chars)
+//       - summary: string (optional, 0..2000 chars)
+//       - emergencyReserveMonthlyCents: int (optional, 0..100000000000)
+//       - groceryBudgetMonthlyCents: int (optional, 0..100000000000)
+//       - minWeeklyFreeCents: int (optional, 0..100000000000)
+//       - spreadEvenly: bool (optional)
+//       - billMaxWeeks: map (optional, max 200 entries)
+//       - createdBy: string (optional, 0..128 chars)
+//       - updatedAt: timestamp (optional)
+//       - availableWeeks: int (optional, 0..6)
+//       - requestText: string (optional, 0..2000 chars)
+//       - isCurrentMonth: bool (optional)
+//
+// 12. Document: /app_config/android_release (app release metadata)
 //     Visibility: Direct document get only for authenticated users (list and all client writes denied; managed via Admin SDK / Console)
 //     Fields:
 //       - latestVersion: string - semantic version string (e.g., "1.2.0")
@@ -172,6 +215,34 @@ rules_version = '2';
 //       - apkUrl: string - HTTPS download URL for the release APK
 //       - releaseNotes: string - human-readable changelog / release notes
 //       - forceUpdate: bool - whether clients must update before continuing
+//
+// 13. Subcollection: /families/{familyId}/ai_tickets/{ticketId} (Tico AI support tickets)
+//     Visibility: Private to ticket owner within the family (ownerUid == request.auth.uid)
+//     Writes: Create by family member (ownerUid == request.auth.uid, status == 'open'); update by ticket owner (ownerUid & createdAt immutable); delete denied
+//     Required Fields:
+//       - ownerUid: string (required, immutable, 1..128 chars, == request.auth.uid on create)
+//       - status: string (required, 'open' | 'closed'; must be 'open' on create)
+//       - title: string (required, 1..150 chars)
+//       - createdAt: timestamp (required, immutable)
+//       - updatedAt: timestamp (required)
+//     Optional / Nullable Fields:
+//       - ownerName: string | null (optional, 0..100 chars)
+//       - topic: string | null (optional, 0..100 chars)
+//       - lastMessagePreview: string | null (optional, 0..300 chars)
+//       - messageCount: int (optional, 0..10000)
+//       - protocol: string | null (optional, 0..40 chars)
+//       - summary: string | null (optional, 0..2000 chars)
+//       - closedAt: timestamp | null (optional)
+//
+// 14. Subcollection: /families/{familyId}/ai_tickets/{ticketId}/messages/{messageId}
+//     Visibility: Private to parent ticket owner within the family
+//     Writes: Create-only by parent ticket owner with role in ['user', 'assistant'] (client WriteBatch creates initial user message and assistant greeting); update/delete denied
+//     Required Fields:
+//       - role: string (required, 'user' | 'assistant' | 'system'; client create restricted to 'user' | 'assistant')
+//       - content: string (required, 1..8000 chars)
+//       - createdAt: timestamp (required)
+//     Optional Fields:
+//       - status: string (optional, 'sent' | 'error')
 //
 // ===============================================================
 
@@ -284,6 +355,22 @@ service cloud.firestore {
              family.data.ownerId == request.auth.uid;
     }
 
+    // Verify caller is a family member and owns the specified AI ticket
+    function isTicketOwner(familyId, ticketId) {
+      let ticket = get(/databases/$(database)/documents/families/$(familyId)/ai_tickets/$(ticketId));
+      return isFamilyMember(familyId) &&
+             ticket != null &&
+             ticket.data.ownerUid == request.auth.uid;
+    }
+
+    // Verify caller is a family member and owns the AI ticket after batch writes
+    function isTicketOwnerAfter(familyId, ticketId) {
+      let ticket = getAfter(/databases/$(database)/documents/families/$(familyId)/ai_tickets/$(ticketId));
+      return isFamilyMember(familyId) &&
+             ticket != null &&
+             ticket.data.ownerUid == request.auth.uid;
+    }
+
     // ===============================================================
     // Domain Validators (Called on BOTH create and update)
     // ===============================================================
@@ -307,7 +394,9 @@ service cloud.firestore {
                'incomeCents',
                'whatsappPhone',
                'workDaysPerPeriod',
-               'missedWorkDates'
+               'missedWorkDates',
+               'paydayOfWeek',
+               'paydayOfMonth'
              ]) &&
              hasRequiredFields([
                'uid',
@@ -339,7 +428,9 @@ service cloud.firestore {
              (!('incomeCents' in data) || isValidCents(data.incomeCents)) &&
              (!('whatsappPhone' in data) || (data.whatsappPhone is string && data.whatsappPhone.size() <= 20)) &&
              (!('workDaysPerPeriod' in data) || (data.workDaysPerPeriod is int && data.workDaysPerPeriod >= 0 && data.workDaysPerPeriod <= 31)) &&
-             (!('missedWorkDates' in data) || (data.missedWorkDates is list && data.missedWorkDates.size() <= 120));
+             (!('missedWorkDates' in data) || (data.missedWorkDates is list && data.missedWorkDates.size() <= 120)) &&
+             (!('paydayOfWeek' in data) || (data.paydayOfWeek is int && data.paydayOfWeek >= 0 && data.paydayOfWeek <= 7)) &&
+             (!('paydayOfMonth' in data) || (data.paydayOfMonth is int && data.paydayOfMonth >= 0 && data.paydayOfMonth <= 31));
     }
 
     function isValidUserFamilyMembership(data) {
@@ -398,7 +489,10 @@ service cloud.firestore {
                'setupCompleted',
                'emergencyReserveMonthlyCents',
                'groceryBudgetMonthlyCents',
-               'minWeeklyFreeCents'
+               'minWeeklyFreeCents',
+               'splitMode',
+               'memberSplitPercents',
+               'nextMonthReservePercent'
              ]) &&
              hasRequiredFields([
                'name',
@@ -419,7 +513,10 @@ service cloud.firestore {
              (!('setupCompleted' in data) || data.setupCompleted is bool) &&
              (!('emergencyReserveMonthlyCents' in data) || isValidCents(data.emergencyReserveMonthlyCents)) &&
              (!('groceryBudgetMonthlyCents' in data) || isValidCents(data.groceryBudgetMonthlyCents)) &&
-             (!('minWeeklyFreeCents' in data) || isValidCents(data.minWeeklyFreeCents));
+             (!('minWeeklyFreeCents' in data) || isValidCents(data.minWeeklyFreeCents)) &&
+             (!('splitMode' in data) || (data.splitMode is string && data.splitMode in ['proportional', 'custom'])) &&
+             (!('memberSplitPercents' in data) || (data.memberSplitPercents is map && data.memberSplitPercents.size() <= 50)) &&
+             (!('nextMonthReservePercent' in data) || (data.nextMonthReservePercent is int && data.nextMonthReservePercent >= 0 && data.nextMonthReservePercent <= 100));
     }
 
     function isValidFamilyOwnerUpdate() {
@@ -456,6 +553,8 @@ service cloud.firestore {
                'whatsappPhone',
                'workDaysPerPeriod',
                'missedWorkDates',
+               'paydayOfWeek',
+               'paydayOfMonth',
                'updatedAt'
              ]) &&
              hasRequiredFields([
@@ -480,6 +579,8 @@ service cloud.firestore {
              (!('whatsappPhone' in data) || (data.whatsappPhone is string && data.whatsappPhone.size() <= 20)) &&
              (!('workDaysPerPeriod' in data) || (data.workDaysPerPeriod is int && data.workDaysPerPeriod >= 0 && data.workDaysPerPeriod <= 31)) &&
              (!('missedWorkDates' in data) || (data.missedWorkDates is list && data.missedWorkDates.size() <= 120)) &&
+             (!('paydayOfWeek' in data) || (data.paydayOfWeek is int && data.paydayOfWeek >= 0 && data.paydayOfWeek <= 7)) &&
+             (!('paydayOfMonth' in data) || (data.paydayOfMonth is int && data.paydayOfMonth >= 0 && data.paydayOfMonth <= 31)) &&
              (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
@@ -533,7 +634,7 @@ service cloud.firestore {
                'autoDeduct', 'paidWeek', 'createdBy', 'createdAt', 'updatedAt',
                'isVariable', 'amountInputDay', 'paidMonths',
                'isInstallment', 'totalDebtCents', 'downPaymentCents', 'paidInstallmentsCents',
-               'isGoal', 'goalMonths', 'invoiceOpenDay'
+               'isGoal', 'goalMonths', 'invoiceOpenDay', 'monthlyAmounts'
              ]) &&
              hasRequiredFields([
                'name', 'category', 'amountCents', 'dueDay', 'assigneeUid',
@@ -562,7 +663,8 @@ service cloud.firestore {
              (!('paidInstallmentsCents' in data) || isValidCents(data.paidInstallmentsCents)) &&
              (!('isGoal' in data) || data.isGoal is bool) &&
              (!('goalMonths' in data) || (data.goalMonths is int && data.goalMonths >= 0 && data.goalMonths <= 10)) &&
-             (!('invoiceOpenDay' in data) || (data.invoiceOpenDay is int && data.invoiceOpenDay >= 0 && data.invoiceOpenDay <= 31));
+             (!('invoiceOpenDay' in data) || (data.invoiceOpenDay is int && data.invoiceOpenDay >= 0 && data.invoiceOpenDay <= 31)) &&
+             (!('monthlyAmounts' in data) || (data.monthlyAmounts is map && data.monthlyAmounts.size() <= 120));
     }
 
     function isValidBox(data, familyId) {
@@ -640,6 +742,90 @@ service cloud.firestore {
              isValidString(data.createdBy, 1, 128) &&
              data.createdAt is timestamp &&
              data.updatedAt is timestamp;
+    }
+
+    function isValidActivity(data) {
+      return hasOnlyAllowedFields([
+               'uid', 'userName', 'type', 'title', 'subtitle', 'amountCents', 'createdAt'
+             ]) &&
+             hasRequiredFields([
+               'uid', 'userName', 'type', 'title', 'subtitle', 'amountCents', 'createdAt'
+             ]) &&
+             isValidString(data.uid, 1, 128) &&
+             uidUnchanged() &&
+             isValidString(data.userName, 1, 100) &&
+             isValidString(data.type, 1, 60) &&
+             isValidString(data.title, 1, 150) &&
+             isValidString(data.subtitle, 0, 300) &&
+             isValidCents(data.amountCents) &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidMonthlyOverride(data, monthKey) {
+      return hasOnlyAllowedFields([
+               'monthKey', 'confirmed', 'confirmedBy', 'confirmedAt', 'billAmountOverrides',
+               'monthLabel', 'summary', 'emergencyReserveMonthlyCents',
+               'groceryBudgetMonthlyCents', 'minWeeklyFreeCents', 'spreadEvenly',
+               'billMaxWeeks', 'createdBy', 'updatedAt', 'availableWeeks',
+               'requestText', 'isCurrentMonth'
+             ]) &&
+             hasRequiredFields(['monthKey']) &&
+             isValidString(data.monthKey, 1, 20) &&
+             data.monthKey == monthKey &&
+             (!('confirmed' in data) || data.confirmed is bool) &&
+             (!('confirmedBy' in data) || (isValidString(data.confirmedBy, 1, 128) && data.confirmedBy == request.auth.uid)) &&
+             (!('confirmedAt' in data) || data.confirmedAt is timestamp) &&
+             (!('billAmountOverrides' in data) || (data.billAmountOverrides is map && data.billAmountOverrides.size() <= 200)) &&
+             (!('monthLabel' in data) || isValidString(data.monthLabel, 0, 100)) &&
+             (!('summary' in data) || isValidString(data.summary, 0, 2000)) &&
+             (!('emergencyReserveMonthlyCents' in data) || isValidCents(data.emergencyReserveMonthlyCents)) &&
+             (!('groceryBudgetMonthlyCents' in data) || isValidCents(data.groceryBudgetMonthlyCents)) &&
+             (!('minWeeklyFreeCents' in data) || isValidCents(data.minWeeklyFreeCents)) &&
+             (!('spreadEvenly' in data) || data.spreadEvenly is bool) &&
+             (!('billMaxWeeks' in data) || (data.billMaxWeeks is map && data.billMaxWeeks.size() <= 200)) &&
+             (!('createdBy' in data) || isValidString(data.createdBy, 0, 128)) &&
+             (!('updatedAt' in data) || data.updatedAt is timestamp) &&
+             (!('availableWeeks' in data) || (data.availableWeeks is int && data.availableWeeks >= 0 && data.availableWeeks <= 6)) &&
+             (!('requestText' in data) || isValidString(data.requestText, 0, 2000)) &&
+             (!('isCurrentMonth' in data) || data.isCurrentMonth is bool);
+    }
+
+    function isValidAiTicket(data) {
+      return hasOnlyAllowedFields([
+               'ownerUid', 'ownerName', 'status', 'title', 'topic',
+               'lastMessagePreview', 'messageCount', 'protocol', 'summary',
+               'createdAt', 'updatedAt', 'closedAt'
+             ]) &&
+             hasRequiredFields([
+               'ownerUid', 'status', 'title', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidString(data.ownerUid, 1, 128) &&
+             (!('ownerName' in data) || data.ownerName == null || isValidString(data.ownerName, 0, 100)) &&
+             data.status is string &&
+             data.status in ['open', 'closed'] &&
+             isValidString(data.title, 1, 150) &&
+             (!('topic' in data) || data.topic == null || isValidString(data.topic, 0, 100)) &&
+             (!('lastMessagePreview' in data) || data.lastMessagePreview == null || isValidString(data.lastMessagePreview, 0, 300)) &&
+             (!('messageCount' in data) || (data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 10000)) &&
+             (!('protocol' in data) || data.protocol == null || isValidString(data.protocol, 0, 40)) &&
+             (!('summary' in data) || data.summary == null || isValidString(data.summary, 0, 2000)) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp &&
+             (!('closedAt' in data) || data.closedAt == null || data.closedAt is timestamp);
+    }
+
+    function isValidAiMessage(data) {
+      return hasOnlyAllowedFields([
+               'role', 'content', 'createdAt', 'status'
+             ]) &&
+             hasRequiredFields([
+               'role', 'content', 'createdAt'
+             ]) &&
+             data.role is string &&
+             data.role in ['user', 'assistant', 'system'] &&
+             isValidString(data.content, 1, 8000) &&
+             data.createdAt is timestamp &&
+             (!('status' in data) || (data.status is string && data.status in ['sent', 'error']));
     }
 
     // ===============================================================
@@ -724,6 +910,8 @@ service cloud.firestore {
                             'whatsappPhone',
                             'workDaysPerPeriod',
                             'missedWorkDates',
+                            'paydayOfWeek',
+                            'paydayOfMonth',
                             'updatedAt'
                           ]) &&
                           request.resource.data.uid == memberId &&
@@ -738,6 +926,8 @@ service cloud.firestore {
                           (!('whatsappPhone' in request.resource.data) || (request.resource.data.whatsappPhone is string && request.resource.data.whatsappPhone.size() <= 20)) &&
                           (!('workDaysPerPeriod' in request.resource.data) || (request.resource.data.workDaysPerPeriod is int && request.resource.data.workDaysPerPeriod >= 0 && request.resource.data.workDaysPerPeriod <= 31)) &&
                           (!('missedWorkDates' in request.resource.data) || (request.resource.data.missedWorkDates is list && request.resource.data.missedWorkDates.size() <= 120)) &&
+                          (!('paydayOfWeek' in request.resource.data) || (request.resource.data.paydayOfWeek is int && request.resource.data.paydayOfWeek >= 0 && request.resource.data.paydayOfWeek <= 7)) &&
+                          (!('paydayOfMonth' in request.resource.data) || (request.resource.data.paydayOfMonth is int && request.resource.data.paydayOfMonth >= 0 && request.resource.data.paydayOfMonth <= 31)) &&
                           (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt is timestamp));
 
         allow update: if isOwner(memberId) &&
@@ -809,6 +999,84 @@ service cloud.firestore {
                          areImmutableFieldsUnchanged(['createdBy', 'createdAt']);
 
         allow delete: if isFamilyMember(familyId);
+      }
+
+      // Family Activity Log (append-only)
+      match /activities/{activityId} {
+        allow read: if isFamilyMember(familyId);
+
+        allow create: if isFamilyMember(familyId) &&
+                         request.resource.data.uid == request.auth.uid &&
+                         isValidActivity(request.resource.data);
+
+        allow update, delete: if false;
+      }
+
+      match /plan_deposits/{depositId} {
+        allow read: if isFamilyMember(familyId);
+        allow create: if isFamilyMember(familyId) &&
+                         request.resource.data.keys().hasOnly(['uid', 'weekKey', 'itemKey', 'label', 'amountCents', 'createdAt']) &&
+                         request.resource.data.uid == request.auth.uid &&
+                         request.resource.data.weekKey is string &&
+                         request.resource.data.itemKey is string &&
+                         request.resource.data.label is string &&
+                         request.resource.data.amountCents is int &&
+                         request.resource.data.amountCents > 0 &&
+                         request.resource.data.createdAt == request.time;
+        allow update, delete: if false;
+      }
+
+      // A schedule is created once per month and financial configuration.
+      // Members can initialize it, but cannot replace or delete a published schedule.
+      match /plan_snapshots/{snapshotId} {
+        allow read: if isFamilyMember(familyId);
+        allow create: if isFamilyMember(familyId) &&
+                         request.resource.data.keys().hasOnly(['payload', 'createdAt']) &&
+                         request.resource.data.payload is string &&
+                         request.resource.data.payload.size() <= 900000 &&
+                         request.resource.data.createdAt == request.time;
+        allow update, delete: if false;
+      }
+
+      // Family Monthly Overrides (monthly plan confirmations & AI overrides)
+      match /monthly_overrides/{monthKey} {
+        allow read: if isFamilyMember(familyId);
+
+        allow create, update: if isFamilyMember(familyId) &&
+                                 isValidMonthlyOverride(request.resource.data, monthKey);
+
+        allow delete: if false;
+      }
+
+      // Tico AI Support Tickets (owner-private within family; backend Admin SDK also updates)
+      match /ai_tickets/{ticketId} {
+        allow get: if isFamilyMember(familyId) &&
+                      (resource == null || resource.data.ownerUid == request.auth.uid);
+        allow list: if isFamilyMember(familyId) &&
+                       resource.data.ownerUid == request.auth.uid;
+
+        allow create: if isFamilyMember(familyId) &&
+                         request.resource.data.ownerUid == request.auth.uid &&
+                         request.resource.data.status == 'open' &&
+                         isValidAiTicket(request.resource.data);
+
+        allow update: if isFamilyMember(familyId) &&
+                         resource.data.ownerUid == request.auth.uid &&
+                         isValidAiTicket(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['ownerUid', 'createdAt']);
+
+        allow delete: if false;
+
+        // AI Ticket Messages (owner-private; client creates 'user' and 'assistant' messages only)
+        match /messages/{messageId} {
+          allow read: if isTicketOwner(familyId, ticketId);
+
+          allow create: if isTicketOwnerAfter(familyId, ticketId) &&
+                           request.resource.data.role in ['user', 'assistant'] &&
+                           isValidAiMessage(request.resource.data);
+
+          allow update, delete: if false;
+        }
       }
     }
 
