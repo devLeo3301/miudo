@@ -104,6 +104,10 @@ class CreditCard {
   bool get isShared => assigneeUid.isEmpty;
   String get linkedBoxId => 'card_$id';
 
+  /// True when today is past [closingDay] in the current month, meaning
+  /// charges with day > [closingDay] belong to the next month's invoice.
+  bool isClosedForDay(int todayDay) => closingDay > 0 && todayDay > closingDay;
+
   /// True when a charge on [chargeDay] happens AFTER [closingDay],
   /// meaning it falls on the NEXT month's invoice instead of the current one.
   bool landsInNextInvoice(int chargeDay) =>
@@ -114,6 +118,89 @@ class CreditCard {
 
   int get purchasesMonthlyTotalCents =>
       purchases.fold<int>(0, (total, p) => total + p.monthlyAmountCents);
+
+  /// Amount expected to recur on the NEXT month's invoice:
+  /// ONLY recurring subscriptions + installments that still have at least
+  /// one more installment after the current month.
+  /// Excludes [currentInvoiceCents] and one-time credit purchases.
+  int get recurringNextMonthCents {
+    final recurringPurchases = purchases
+        .where((p) => p.isInstallment && p.currentInstallment < p.installments)
+        .fold<int>(0, (total, p) => total + p.monthlyAmountCents);
+    return subscriptionsTotalCents + recurringPurchases;
+  }
+
+  /// Projects this card one month ahead.
+  ///
+  /// When [cycleAlreadyClosed] is true (e.g. today > [closingDay] while
+  /// moving from the current month to the next invoice), purchases made AFTER
+  /// [closingDay] carry INTO that next invoice (keeping their current
+  /// installment number) instead of being dropped. When [currentMonthPaid] is
+  /// also true, [currentInvoiceCents] carries into that next invoice too.
+  ///
+  /// For all subsequent months ([cycleAlreadyClosed] = false), one-time
+  /// purchases and [currentInvoiceCents] are ALWAYS cleared — only recurring
+  /// subscriptions and active installments carry forward.
+  CreditCard advanceOneMonth({
+    bool cycleAlreadyClosed = false,
+    bool currentMonthPaid = false,
+  }) {
+    final nextPurchases = <CardPurchase>[];
+    for (final p in purchases) {
+      if (cycleAlreadyClosed && landsInNextInvoice(p.purchaseDay)) {
+        nextPurchases.add(p);
+        continue;
+      }
+      if (p.isInstallment && p.currentInstallment < p.installments) {
+        nextPurchases.add(
+          CardPurchase(
+            name: p.name,
+            totalAmountCents: p.totalAmountCents,
+            installments: p.installments,
+            currentInstallment: p.currentInstallment + 1,
+            purchaseDay: p.purchaseDay,
+          ),
+        );
+      }
+    }
+    return CreditCard(
+      id: id,
+      name: name,
+      last4: last4,
+      expiry: expiry,
+      limitCents: limitCents,
+      closingDay: closingDay,
+      dueDay: dueDay,
+      currentInvoiceCents:
+          (cycleAlreadyClosed && currentMonthPaid) ? currentInvoiceCents : 0,
+      subscriptions: subscriptions,
+      purchases: nextPurchases,
+      assigneeUid: assigneeUid,
+      paidMonths: paidMonths,
+      createdBy: createdBy,
+    );
+  }
+
+  /// Projects this card [monthOffset] months ahead from the current month.
+  /// Returns `this` when [monthOffset] <= 0.
+  CreditCard projectForMonthOffset(
+    int monthOffset, {
+    int? todayDay,
+    bool currentMonthPaid = false,
+  }) {
+    if (monthOffset <= 0) {
+      return this;
+    }
+    final day = todayDay ?? DateTime.now().day;
+    var projected = advanceOneMonth(
+      cycleAlreadyClosed: isClosedForDay(day),
+      currentMonthPaid: currentMonthPaid,
+    );
+    for (var i = 1; i < monthOffset; i++) {
+      projected = projected.advanceOneMonth();
+    }
+    return projected;
+  }
 
   /// Amount due for the invoice of [year]/[month], respecting [closingDay].
   /// When [isCurrentMonth] is true and today is already past [closingDay],

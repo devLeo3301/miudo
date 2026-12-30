@@ -45,11 +45,15 @@ class Bill {
     this.isInstallment = false,
     this.isGoal = false,
     this.goalMonths = 0,
+    this.goalStartDate = '',
+    this.goalTargetDate = '',
     this.totalDebtCents = 0,
     this.downPaymentCents = 0,
     this.paidInstallmentsCents = 0,
     this.paidMonths = const <String>[],
     this.monthlyAmounts = const <String, int>{},
+    this.nextMonthReservePercent,
+    this.replanVersion = 0,
     this.createdBy = '',
   });
 
@@ -82,9 +86,49 @@ class Bill {
   /// True for an installment purchase / debt (e.g. PS5 of R$ 4.400 with R$ 1.000 down).
   final bool isInstallment;
 
-  /// True for a future purchase goal where the user saves over [goalMonths] (1..10).
+  /// True for a future purchase goal where the user saves over [goalMonths] (1..120)
+  /// or until [goalTargetDate] (`YYYY-MM-DD`).
   final bool isGoal;
   final int goalMonths;
+
+  /// Optional start date (`YYYY-MM-DD`) for when to begin saving for a goal.
+  /// Empty means start right away.
+  final String goalStartDate;
+
+  /// Optional target purchase date in ISO format (`YYYY-MM-DD`) for goals.
+  final String goalTargetDate;
+
+  static DateTime? _parseIsoDate(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    final parts = trimmed.split('-');
+    if (parts.length != 3) return null;
+    final y = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    final d = int.tryParse(parts[2]);
+    if (y == null || m == null || d == null) return null;
+    if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+    return DateTime(y, m, d);
+  }
+
+  DateTime? get parsedGoalStartDate => _parseIsoDate(goalStartDate);
+
+  DateTime? get parsedGoalTargetDate => _parseIsoDate(goalTargetDate);
+
+  /// True if a goal should already be active/saved in `(year, month)`.
+  bool hasGoalStartedFor(int year, int month) {
+    if (!isGoal) return true;
+    final start = parsedGoalStartDate;
+    if (start == null) return true;
+    if (year > start.year) return true;
+    if (year == start.year && month >= start.month) return true;
+    return false;
+  }
+
+  static String formatIsoDate(DateTime date) =>
+      '${date.year.toString().padLeft(4, '0')}-'
+      '${date.month.toString().padLeft(2, '0')}-'
+      '${date.day.toString().padLeft(2, '0')}';
   final int totalDebtCents;
   final int downPaymentCents;
   final int paidInstallmentsCents;
@@ -94,6 +138,14 @@ class Bill {
 
   /// Historical confirmed amounts by month (`YYYY-MM -> amountCents`) for variable bills.
   final Map<String, int> monthlyAmounts;
+
+  /// Optional per-bill percentage (0..100) to pre-save for next month after payment.
+  /// When null, falls back to the legacy family-level setting.
+  final int? nextMonthReservePercent;
+
+  /// Bumped when a payment is recorded outside the plan (Contas tab) so the
+  /// snapshot revision changes and reorganizes the current and following weeks.
+  final int replanVersion;
   final String createdBy;
 
   /// Average of the last [maxMonths] positive historical amounts for variable bills.
@@ -202,11 +254,15 @@ class Bill {
     bool? isInstallment,
     bool? isGoal,
     int? goalMonths,
+    String? goalStartDate,
+    String? goalTargetDate,
     int? totalDebtCents,
     int? downPaymentCents,
     int? paidInstallmentsCents,
     List<String>? paidMonths,
     Map<String, int>? monthlyAmounts,
+    int? nextMonthReservePercent,
+    int? replanVersion,
     String? createdBy,
   }) {
     return Bill(
@@ -224,12 +280,17 @@ class Bill {
       isInstallment: isInstallment ?? this.isInstallment,
       isGoal: isGoal ?? this.isGoal,
       goalMonths: goalMonths ?? this.goalMonths,
+      goalStartDate: goalStartDate ?? this.goalStartDate,
+      goalTargetDate: goalTargetDate ?? this.goalTargetDate,
       totalDebtCents: totalDebtCents ?? this.totalDebtCents,
       downPaymentCents: downPaymentCents ?? this.downPaymentCents,
       paidInstallmentsCents:
           paidInstallmentsCents ?? this.paidInstallmentsCents,
       paidMonths: paidMonths ?? this.paidMonths,
       monthlyAmounts: monthlyAmounts ?? this.monthlyAmounts,
+      nextMonthReservePercent:
+          nextMonthReservePercent ?? this.nextMonthReservePercent,
+      replanVersion: replanVersion ?? this.replanVersion,
       createdBy: createdBy ?? this.createdBy,
     );
   }
@@ -248,6 +309,10 @@ class Bill {
     'isInstallment': isInstallment,
     'isGoal': isGoal,
     'goalMonths': isGoal ? goalMonths : 0,
+    if (isGoal && goalStartDate.trim().isNotEmpty)
+      'goalStartDate': goalStartDate.trim(),
+    if (isGoal && goalTargetDate.trim().isNotEmpty)
+      'goalTargetDate': goalTargetDate.trim(),
     'totalDebtCents': (isInstallment || isGoal) ? totalDebtCents : 0,
     'downPaymentCents': (isInstallment || isGoal) ? downPaymentCents : 0,
     'paidInstallmentsCents': (isInstallment || isGoal)
@@ -255,6 +320,9 @@ class Bill {
         : 0,
     'paidMonths': paidMonths,
     if (monthlyAmounts.isNotEmpty) 'monthlyAmounts': monthlyAmounts,
+    if (nextMonthReservePercent != null)
+      'nextMonthReservePercent': nextMonthReservePercent!.clamp(0, 100),
+    if (replanVersion > 0) 'replanVersion': replanVersion,
   };
 
   factory Bill.fromFirestore(DocumentSnapshot<Map<String, dynamic>> doc) {
@@ -293,12 +361,17 @@ class Bill {
       isInstallment: data['isInstallment'] as bool? ?? false,
       isGoal: data['isGoal'] as bool? ?? false,
       goalMonths: (data['goalMonths'] as num?)?.toInt() ?? 0,
+      goalStartDate: (data['goalStartDate'] as String? ?? '').trim(),
+      goalTargetDate: (data['goalTargetDate'] as String? ?? '').trim(),
       totalDebtCents: (data['totalDebtCents'] as num?)?.toInt() ?? 0,
       downPaymentCents: (data['downPaymentCents'] as num?)?.toInt() ?? 0,
       paidInstallmentsCents:
           (data['paidInstallmentsCents'] as num?)?.toInt() ?? 0,
       paidMonths: paid,
       monthlyAmounts: parsedMonthlyAmounts,
+      nextMonthReservePercent:
+          (data['nextMonthReservePercent'] as num?)?.toInt().clamp(0, 100),
+      replanVersion: (data['replanVersion'] as num?)?.toInt() ?? 0,
       createdBy: data['createdBy'] as String? ?? '',
     );
   }

@@ -119,9 +119,13 @@ rules_version = '2';
 //      - downPaymentCents: int (optional, 0..100000000000)
 //      - paidInstallmentsCents: int (optional, 0..100000000000)
 //      - isGoal: bool (optional)
-//      - goalMonths: int (optional, 0..10)
+//      - goalMonths: int (optional, 0..120)
+//      - goalTargetDate: string (optional, empty or YYYY-MM-DD)
+//      - goalStartDate: string (optional, empty or YYYY-MM-DD)
 //      - invoiceOpenDay: int (optional, 0..31; 0 = not set, 1..31 = day of month when invoice opens for payment)
 //      - monthlyAmounts: map (optional, max 120 entries; monthKey YYYY-MM -> amountCents)
+//      - nextMonthReservePercent: int (optional, 0..100)
+//      - replanVersion: int (optional, 0..1000000000)
 //
 // 7. Subcollection: /families/{familyId}/boxes/{boxId} (caixinhas / savings envelopes)
 //    Visibility/Writes: Authenticated members of parent family (delete allowed)
@@ -243,6 +247,17 @@ rules_version = '2';
 //       - createdAt: timestamp (required)
 //     Optional Fields:
 //       - status: string (optional, 'sent' | 'error')
+//
+// 15. Subcollection: /families/{familyId}/box_expenses/{expenseId} (append-only box expense log)
+//     Visibility: Authenticated members of parent family
+//     Writes: Create-only by authenticated family members (uid == request.auth.uid); update/delete denied
+//     Required & Allowed Fields (exact match):
+//       - boxId: string (1..128)
+//       - boxName: string (1..120)
+//       - amountCents: int (1..100000000000)
+//       - description: string (0..300)
+//       - uid: string (1..128, == request.auth.uid)
+//       - createdAt: timestamp
 //
 // ===============================================================
 
@@ -634,7 +649,8 @@ service cloud.firestore {
                'autoDeduct', 'paidWeek', 'createdBy', 'createdAt', 'updatedAt',
                'isVariable', 'amountInputDay', 'paidMonths',
                'isInstallment', 'totalDebtCents', 'downPaymentCents', 'paidInstallmentsCents',
-               'isGoal', 'goalMonths', 'invoiceOpenDay', 'monthlyAmounts'
+               'isGoal', 'goalMonths', 'goalTargetDate', 'goalStartDate', 'invoiceOpenDay', 'monthlyAmounts',
+               'nextMonthReservePercent', 'replanVersion'
              ]) &&
              hasRequiredFields([
                'name', 'category', 'amountCents', 'dueDay', 'assigneeUid',
@@ -662,9 +678,13 @@ service cloud.firestore {
              (!('downPaymentCents' in data) || isValidCents(data.downPaymentCents)) &&
              (!('paidInstallmentsCents' in data) || isValidCents(data.paidInstallmentsCents)) &&
              (!('isGoal' in data) || data.isGoal is bool) &&
-             (!('goalMonths' in data) || (data.goalMonths is int && data.goalMonths >= 0 && data.goalMonths <= 10)) &&
+             (!('goalMonths' in data) || (data.goalMonths is int && data.goalMonths >= 0 && data.goalMonths <= 120)) &&
+             (!('goalTargetDate' in data) || (data.goalTargetDate is string && (data.goalTargetDate == '' || data.goalTargetDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))) &&
+             (!('goalStartDate' in data) || (data.goalStartDate is string && (data.goalStartDate == '' || data.goalStartDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))) &&
              (!('invoiceOpenDay' in data) || (data.invoiceOpenDay is int && data.invoiceOpenDay >= 0 && data.invoiceOpenDay <= 31)) &&
-             (!('monthlyAmounts' in data) || (data.monthlyAmounts is map && data.monthlyAmounts.size() <= 120));
+             (!('monthlyAmounts' in data) || (data.monthlyAmounts is map && data.monthlyAmounts.size() <= 120)) &&
+             (!('nextMonthReservePercent' in data) || (data.nextMonthReservePercent is int && data.nextMonthReservePercent >= 0 && data.nextMonthReservePercent <= 100)) &&
+             (!('replanVersion' in data) || (data.replanVersion is int && data.replanVersion >= 0 && data.replanVersion <= 1000000000));
     }
 
     function isValidBox(data, familyId) {
@@ -692,6 +712,23 @@ service cloud.firestore {
              (!('billId' in data) || (data.billId is string && data.billId.size() <= 128)) &&
              (!('isReplacement' in data) || data.isReplacement is bool) &&
              (!('intervalCount' in data) || (data.intervalCount is int && data.intervalCount >= 1 && data.intervalCount <= 24));
+    }
+
+    function isValidBoxExpense(data) {
+      return hasOnlyAllowedFields([
+               'boxId', 'boxName', 'amountCents', 'description', 'uid', 'createdAt'
+             ]) &&
+             hasRequiredFields([
+               'boxId', 'boxName', 'amountCents', 'description', 'uid', 'createdAt'
+             ]) &&
+             isValidString(data.boxId, 1, 128) &&
+             isValidString(data.boxName, 1, 120) &&
+             data.amountCents is int &&
+             data.amountCents > 0 &&
+             data.amountCents <= 100000000000 &&
+             isValidString(data.description, 0, 300) &&
+             isValidString(data.uid, 1, 128) &&
+             data.createdAt is timestamp;
     }
 
     function isValidCard(data, familyId) {
@@ -969,6 +1006,17 @@ service cloud.firestore {
                          areImmutableFieldsUnchanged(['createdBy', 'createdAt']);
 
         allow delete: if isFamilyMember(familyId);
+      }
+
+      // Family Box Expenses (append-only expense log)
+      match /box_expenses/{expenseId} {
+        allow read: if isFamilyMember(familyId);
+
+        allow create: if isFamilyMember(familyId) &&
+                         request.resource.data.uid == request.auth.uid &&
+                         isValidBoxExpense(request.resource.data);
+
+        allow update, delete: if false;
       }
 
       // Family Credit Cards

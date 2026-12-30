@@ -6,6 +6,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../models/bill.dart';
 import '../../models/family.dart';
 import '../../models/credit_card.dart';
+import '../../models/plan_deposit.dart';
+import '../../models/saving_box.dart';
 import '../../models/user_profile.dart';
 import '../../services/ai_plan_service.dart';
 import '../../services/auth_family_service.dart';
@@ -40,9 +42,12 @@ class MonthTab extends StatefulWidget {
   State<MonthTab> createState() => _MonthTabState();
 }
 
+enum _PlanViewMode { preview, weeks }
+
 class _MonthTabState extends State<MonthTab> {
   late int _selectedYear;
   late int _selectedMonth;
+  _PlanViewMode _viewMode = _PlanViewMode.preview;
   int? _selectedWeekIndex;
   final Map<String, Set<String>> _depositedKeysByWeek = <String, Set<String>>{};
   final Map<String, List<({String label, int amountCents})>>
@@ -51,6 +56,9 @@ class _MonthTabState extends State<MonthTab> {
 
   String _weekStorageKey(int year, int month, int week) =>
       '${widget.familyId}_$year-${month.toString().padLeft(2, '0')}-W$week';
+
+  String _monthWeekPrefix(int year, int month) =>
+      '${widget.familyId}_$year-${month.toString().padLeft(2, '0')}-W';
 
   @override
   void initState() {
@@ -227,8 +235,16 @@ class _MonthTabState extends State<MonthTab> {
     );
   }
 
-  Future<void> _toggleBillPaid(Bill bill, bool currentlyPaid) async {
-    final monthKey = Bill.monthKey(_selectedYear, _selectedMonth);
+  Future<void> _toggleBillPaid(
+    Bill bill,
+    bool currentlyPaid, {
+    int? targetYear,
+    int? targetMonth,
+  }) async {
+    final monthKey = Bill.monthKey(
+      targetYear ?? _selectedYear,
+      targetMonth ?? _selectedMonth,
+    );
     try {
       await widget.planning.setBillPaid(
         familyId: widget.familyId,
@@ -255,42 +271,6 @@ class _MonthTabState extends State<MonthTab> {
             .showSnackBar(SnackBar(content: Text(e.message)));
       }
     }
-  }
-
-  Future<void> _openAiPlansSheet({
-    required String monthKey,
-    required String monthLabel,
-    required int availableWeeks,
-  }) async {
-    final now = DateTime.now();
-    final isCurrentMonth =
-        _selectedYear == now.year && _selectedMonth == now.month;
-
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Colors.transparent,
-      builder: (sheetCtx) => _AiThreePlansSheet(
-        familyId: widget.familyId,
-        uid: widget.data.profile.uid,
-        monthKey: monthKey,
-        monthLabel: monthLabel,
-        availableWeeks: availableWeeks,
-        isCurrentMonth: isCurrentMonth,
-        onApplied: (planTitle) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(
-                  'Plano "$planTitle" aplicado para $monthLabel em toda a família!',
-                ),
-              ),
-            );
-          }
-        },
-      ),
-    );
   }
 
   bool _isFutureUnconfirmedMonth() {
@@ -485,10 +465,19 @@ class _MonthTabState extends State<MonthTab> {
           (member: m, plan: decode(m.uid)),
     ];
 
+    final monthPrefix = _monthWeekPrefix(_selectedYear, _selectedMonth);
+    final monthDeposits = widget.data.planDeposits
+        .where((d) => d.weekKey.startsWith(monthPrefix))
+        .toList(growable: false);
+
     final activeWeekIdx = (_selectedWeekIndex ?? plan.currentWeekIndex).clamp(
       0,
       plan.weeks.isEmpty ? 0 : plan.weeks.length - 1,
     );
+
+    final hasSegmentedToggle =
+        widget.data.profile.incomeFrequency != IncomeFrequency.variable &&
+        !plan.hasNothingPlanned;
 
     return TabPage(
       children: [
@@ -518,36 +507,12 @@ class _MonthTabState extends State<MonthTab> {
             ),
           ],
         ),
-        if (widget.data.profile.isOwner && !plan.hasNothingPlanned) ...[
-          const SizedBox(height: 8),
-          Align(
-            alignment: Alignment.center,
-            child: FilledButton.tonalIcon(
-              key: const ValueKey('plan_with_ai_button'),
-              style: FilledButton.styleFrom(
-                minimumSize: const Size(0, 38),
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(999),
-                ),
-              ),
-              onPressed: () {
-                final avail = plan.isWeekly
-                    ? plan.weeks.where((w) => !w.isPastWeek).length
-                    : 4;
-                _openAiPlansSheet(
-                  monthKey: monthKey,
-                  monthLabel:
-                      '${kMonthNamesPt[_selectedMonth - 1]}/$_selectedYear',
-                  availableWeeks: avail > 0 ? avail : 4,
-                );
-              },
-              icon: const Icon(Icons.auto_awesome_rounded, size: 17),
-              label: const Text(
-                'Planejar com IA (3 opções)',
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-              ),
-            ),
+        if (hasSegmentedToggle) ...[
+          const SizedBox(height: 10),
+          _PlanModeSwitch(
+            mode: _viewMode,
+            secondLabel: plan.isWeekly ? 'Semanas' : 'Depósitos',
+            onChanged: (next) => setState(() => _viewMode = next),
           ),
         ],
         if (override != null) ...[
@@ -636,6 +601,24 @@ class _MonthTabState extends State<MonthTab> {
             actionLabel: 'Cadastrar contas',
             onAction: () => widget.onNavigate(2),
           )
+        else if (_viewMode == _PlanViewMode.preview)
+          _MonthPreviewView(
+            plan: plan,
+            year: _selectedYear,
+            month: _selectedMonth,
+            familyId: widget.familyId,
+            currentUid: widget.data.profile.uid,
+            bills: widget.data.bills,
+            cards: widget.data.cards,
+            boxes: widget.data.boxes,
+            monthDeposits: monthDeposits,
+            localDepositedKeysByWeek: _depositedKeysByWeek,
+            onOpenWeek: (weekIndex) => setState(() {
+              _selectedWeekIndex = weekIndex;
+              _viewMode = _PlanViewMode.weeks;
+            }),
+            onTogglePaid: _toggleBillPaid,
+          )
         else if (plan.isWeekly && plan.weeks.isNotEmpty) ...[
           // 2. Minimalist Week Selector Strip
           _CleanWeekStrip(
@@ -654,7 +637,7 @@ class _MonthTabState extends State<MonthTab> {
                 _selectedMonth,
                 activeWeek.week,
               );
-              final deposits = widget.data.planDeposits.where(
+              final deposits = monthDeposits.where(
                 (d) => d.uid == widget.data.profile.uid && d.weekKey == wkKey,
               );
               final depositedKeys = <String>{
@@ -667,11 +650,15 @@ class _MonthTabState extends State<MonthTab> {
                   (label: d.label, amountCents: d.amountCents),
               ];
               return _CleanWeekView(
+                year: _selectedYear,
+                month: _selectedMonth,
                 weeks: plan.weeks,
                 activeWeekIndex: activeWeekIdx,
                 minimum: plan.minWeeklyFreeCents,
                 boxes: plan.boxes,
                 profile: widget.data.profile,
+                bills: widget.data.bills,
+                cards: widget.data.cards,
                 paidBillIds: {
                   for (final b in plan.bills)
                     if (b.isPaidThisMonth) b.bill.id,
@@ -818,6 +805,948 @@ class _GoalCardStrategyBanner extends StatelessWidget {
   }
 }
 
+String _shortMonthLabel(int year, int month) {
+  final names = const [
+    'Jan',
+    'Fev',
+    'Mar',
+    'Abr',
+    'Mai',
+    'Jun',
+    'Jul',
+    'Ago',
+    'Set',
+    'Out',
+    'Nov',
+    'Dez',
+  ];
+  return '${names[(month - 1).clamp(0, 11)]}/${(year % 100).toString().padLeft(2, '0')}';
+}
+
+bool _isPreviousMonthPaidFor({
+  required Bill bill,
+  required List<Bill> allBills,
+  required List<CreditCard> allCards,
+  required int year,
+  required int month,
+}) {
+  final prev = DateTime(year, month - 1, 1);
+  final liveBill = allBills.where((b) => b.id == bill.id).firstOrNull;
+  if (liveBill != null) {
+    return liveBill.isPaidFor(prev.year, prev.month);
+  }
+  final liveCard = allCards.where((c) => c.linkedBoxId == bill.id).firstOrNull;
+  if (liveCard != null) {
+    return liveCard.isPaidFor(prev.year, prev.month);
+  }
+  return bill.isPaidFor(prev.year, prev.month);
+}
+
+class _PlanModeSwitch extends StatelessWidget {
+  const _PlanModeSwitch({
+    required this.mode,
+    required this.secondLabel,
+    required this.onChanged,
+  });
+
+  final _PlanViewMode mode;
+  final String secondLabel;
+  final ValueChanged<_PlanViewMode> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = accentOf(context);
+    final isDark = isDarkOf(context);
+    Widget tab({
+      required Key key,
+      required String label,
+      required IconData icon,
+      required bool selected,
+      required VoidCallback onTap,
+    }) {
+      return Expanded(
+        child: InkWell(
+          key: key,
+          borderRadius: BorderRadius.circular(12),
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 10),
+            decoration: BoxDecoration(
+              color: selected ? accent : Colors.transparent,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  icon,
+                  size: 16,
+                  color: selected ? Colors.white : mutedOf(context),
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    label,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: selected ? Colors.white : mutedOf(context),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: isDark ? MiudoColors.cardDark : MiudoColors.cardLight,
+        borderRadius: BorderRadius.circular(15),
+        border: Border.all(color: borderOf(context)),
+      ),
+      child: Row(
+        children: [
+          tab(
+            key: const ValueKey('plan_view_preview'),
+            label: 'Prévia do mês',
+            icon: Icons.dashboard_outlined,
+            selected: mode == _PlanViewMode.preview,
+            onTap: () => onChanged(_PlanViewMode.preview),
+          ),
+          const SizedBox(width: 4),
+          tab(
+            key: const ValueKey('plan_view_weeks'),
+            label: secondLabel,
+            icon: Icons.view_week_rounded,
+            selected: mode == _PlanViewMode.weeks,
+            onTap: () => onChanged(_PlanViewMode.weeks),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MonthPreviewView extends StatelessWidget {
+  const _MonthPreviewView({
+    required this.plan,
+    required this.year,
+    required this.month,
+    required this.familyId,
+    required this.currentUid,
+    required this.bills,
+    required this.cards,
+    required this.boxes,
+    required this.monthDeposits,
+    required this.localDepositedKeysByWeek,
+    required this.onOpenWeek,
+    required this.onTogglePaid,
+  });
+
+  final MonthPlan plan;
+  final int year;
+  final int month;
+  final String familyId;
+  final String currentUid;
+  final List<Bill> bills;
+  final List<CreditCard> cards;
+  final List<SavingBox> boxes;
+  final List<PlanDeposit> monthDeposits;
+  final Map<String, Set<String>> localDepositedKeysByWeek;
+  final ValueChanged<int> onOpenWeek;
+  final Future<void> Function(
+    Bill bill,
+    bool currentlyPaid, {
+    int? targetYear,
+    int? targetMonth,
+  })
+  onTogglePaid;
+
+  int _confirmedForBox(String boxId, {bool? isNext}) {
+    if (boxId.isEmpty) return 0;
+    var total = 0;
+    for (final d in monthDeposits) {
+      if (isNext == null) {
+        if (d.itemKey == 'box_$boxId' ||
+            d.itemKey == 'sep_${boxId}_cur' ||
+            d.itemKey == 'sep_${boxId}_next') {
+          total += d.amountCents;
+        }
+      } else if (isNext && d.itemKey == 'sep_${boxId}_next') {
+        total += d.amountCents;
+      } else if (!isNext && d.itemKey == 'sep_${boxId}_cur') {
+        total += d.amountCents;
+      }
+    }
+    return total;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = accentOf(context);
+    final muted = mutedOf(context);
+    final positive = positiveColorOf(context);
+    final prevDate = DateTime(year, month - 1, 1);
+    final nextDate = DateTime(year, month + 1, 1);
+    final prevLabel = _shortMonthLabel(prevDate.year, prevDate.month);
+    final nextLabel = _shortMonthLabel(nextDate.year, nextDate.month);
+    final boxById = <String, SavingBox>{for (final b in boxes) b.id: b};
+
+    final paidIds = <String>{
+      for (final b in plan.bills)
+        if (b.isPaidThisMonth) b.bill.id,
+    };
+
+    // Overall month box progress strictly counting ONLY balances valid for
+    // this month (future month ignores previous month's box unless paid).
+    var totalBillsTarget = 0;
+    var totalBillsCounted = 0;
+    var waitingPrevCount = 0;
+    for (final item in plan.bills) {
+      if (item.autoDeducted) continue;
+      final fullTarget = item.fullAmountCents;
+      if (fullTarget <= 0) continue;
+      totalBillsTarget += fullTarget;
+      if (item.isPaidThisMonth) {
+        totalBillsCounted += fullTarget;
+      } else {
+        final rawBox =
+            boxById[item.boxId]?.balanceCents ??
+            item.effectiveFullBoxBalanceCents;
+        final prevPaid = _isPreviousMonthPaidFor(
+          bill: item.bill,
+          allBills: bills,
+          allCards: cards,
+          year: year,
+          month: month,
+        );
+        final alloc = BillBoxAllocation.compute(
+          rawBoxBalanceCents: rawBox,
+          isPaidThisMonth: false,
+          isPreviousMonthPaid: prevPaid,
+          year: year,
+          month: month,
+        );
+        totalBillsCounted += min(fullTarget, alloc.countedForMonthCents);
+        if (alloc.isWaitingPreviousPayment &&
+            alloc.heldForPreviousMonthCents > 0) {
+          waitingPrevCount++;
+        }
+      }
+    }
+    final overallProgress = totalBillsTarget > 0
+        ? (totalBillsCounted / totalBillsTarget).clamp(0.0, 1.0)
+        : 1.0;
+
+    final free = plan.freeMonthlyCents;
+    final totalMonthConfirmed = monthDeposits.fold<int>(
+      0,
+      (sum, d) => sum + d.amountCents,
+    );
+
+    // Weekly confirmation stats strictly from deposits recorded in THIS month.
+    final weekStatuses = <
+      ({int week, int done, int total, bool isPast, bool isCurrent})
+    >[];
+    var confirmedWeeks = 0;
+    var activeWeeks = 0;
+    if (plan.isWeekly) {
+      for (final w in plan.weeks) {
+        final wkKey =
+            '${familyId}_$year-${month.toString().padLeft(2, '0')}-W${w.week}';
+        final myKeys = <String>{
+          ...?localDepositedKeysByWeek[wkKey],
+          for (final d in monthDeposits)
+            if (d.uid == currentUid && d.weekKey == wkKey) d.itemKey,
+        };
+        final requiredKeys = <String>[
+          for (final s in w.separations)
+            if (s.boxId.isNotEmpty &&
+                s.amountCents > 0 &&
+                !s.isAlreadyCovered &&
+                (s.isNextMonthReserve || !paidIds.contains(s.billId)))
+              'sep_${s.boxId}_${s.isNextMonthReserve ? 'next' : 'cur'}',
+          for (final b in plan.boxes)
+            if (!b.box.id.startsWith('_family_') &&
+                (w.boxAmountsById[b.box.id] ?? 0) > 0)
+              'box_${b.box.id}',
+        ];
+        final doneCount = requiredKeys.where(myKeys.contains).length;
+        if (!w.isPastWeek && requiredKeys.isNotEmpty) {
+          activeWeeks++;
+          if (doneCount == requiredKeys.length) {
+            confirmedWeeks++;
+          }
+        }
+        weekStatuses.add((
+          week: w.week,
+          done: doneCount,
+          total: requiredKeys.length,
+          isPast: w.isPastWeek,
+          isCurrent: w.isCurrentWeek,
+        ));
+      }
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // 1. Month Hero Balance
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                free < 0 ? 'Falta no mês (sua parte)' : 'Sobra livre no mês',
+                style: TextStyle(fontSize: 13.2, color: muted),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                CurrencyUtils.formatCents(free.abs()),
+                style: TextStyle(
+                  fontSize: 36,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -1.3,
+                  color: free < 0 ? kWarnColor : null,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+
+        // 2. Summary Card + Overall Bill Box Progress
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: _StatCol(
+                        label: 'Sua renda',
+                        value: CurrencyUtils.formatCents(
+                          plan.monthlyIncomeCents,
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: _StatCol(
+                        label: 'Suas contas',
+                        value: CurrencyUtils.formatCents(
+                          plan.billsCents + plan.autoDeductedCents,
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: _StatCol(
+                        label: 'Suas caixinhas',
+                        value: CurrencyUtils.formatCents(plan.boxesCents),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                StackedBar(
+                  height: 6,
+                  segments: [
+                    BarSegment(plan.autoDeductedCents, kAutoColor, 'Abatido'),
+                    BarSegment(plan.billsCents, kBillColor, 'Contas'),
+                    BarSegment(plan.boxesCents, accent, 'Caixinhas'),
+                    BarSegment(free, borderOf(context), 'Livre'),
+                  ],
+                ),
+                if (totalBillsTarget > 0) ...[
+                  const SizedBox(height: 14),
+                  Divider(height: 1, color: borderOf(context)),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Caixinhas do mês (valor completo)',
+                          style: TextStyle(
+                            fontSize: 12.2,
+                            fontWeight: FontWeight.w700,
+                            color: muted,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        '${(overallProgress * 100).round()}%',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w800,
+                          color: overallProgress >= 1.0 ? positive : accent,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(999),
+                    child: LinearProgressIndicator(
+                      value: overallProgress,
+                      minHeight: 7,
+                      backgroundColor: borderOf(context).withValues(alpha: 0.45),
+                      valueColor: AlwaysStoppedAnimation<Color>(
+                        overallProgress >= 1.0 ? positive : accent,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '${CurrencyUtils.formatCents(totalBillsCounted)} de ${CurrencyUtils.formatCents(totalBillsTarget)}'
+                    ' • ${plan.paidBillsCount} de ${plan.bills.length} contas pagas',
+                    style: TextStyle(fontSize: 11.8, color: muted),
+                  ),
+                  if (waitingPrevCount > 0) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      '$waitingPrevCount ${waitingPrevCount == 1 ? 'caixinha ainda aguarda' : 'caixinhas ainda aguardam'} o pagamento de $prevLabel para contar aqui.',
+                      style: const TextStyle(
+                        fontSize: 11.6,
+                        fontWeight: FontWeight.w600,
+                        color: kWarnColor,
+                      ),
+                    ),
+                  ],
+                ],
+              ],
+            ),
+          ),
+        ),
+
+        // 3. Weekly Confirmations Strip (strictly from this month's deposits)
+        if (plan.isWeekly && weekStatuses.isNotEmpty) ...[
+          const SizedBox(height: 22),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    'Confirmação das semanas',
+                    style: TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.2,
+                    ),
+                  ),
+                ),
+                Text(
+                  activeWeeks > 0
+                      ? '$confirmedWeeks de $activeWeeks ok'
+                      : 'Sem pendências',
+                  style: TextStyle(
+                    fontSize: 12.2,
+                    fontWeight: FontWeight.w700,
+                    color: (activeWeeks > 0 && confirmedWeeks == activeWeeks)
+                        ? positive
+                        : muted,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      for (var i = 0; i < weekStatuses.length; i++) ...[
+                        if (i > 0) const SizedBox(width: 6),
+                        Expanded(
+                          child: InkWell(
+                            key: ValueKey(
+                              'preview_week_pill_${weekStatuses[i].week}',
+                            ),
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: () => onOpenWeek(i),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                              decoration: BoxDecoration(
+                                color: () {
+                                  final st = weekStatuses[i];
+                                  final complete =
+                                      st.total > 0 && st.done == st.total;
+                                  if (complete) {
+                                    return positive.withValues(alpha: 0.14);
+                                  }
+                                  if (st.isCurrent) {
+                                    return accent.withValues(alpha: 0.16);
+                                  }
+                                  return borderOf(context)
+                                      .withValues(alpha: 0.25);
+                                }(),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: () {
+                                    final st = weekStatuses[i];
+                                    final complete =
+                                        st.total > 0 && st.done == st.total;
+                                    if (complete) {
+                                      return positive.withValues(alpha: 0.5);
+                                    }
+                                    if (st.isCurrent) {
+                                      return accent.withValues(alpha: 0.5);
+                                    }
+                                    return Colors.transparent;
+                                  }(),
+                                ),
+                              ),
+                              child: Column(
+                                children: [
+                                  Text(
+                                    'S${weekStatuses[i].week}',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w800,
+                                      color: weekStatuses[i].isPast
+                                          ? muted.withValues(alpha: 0.6)
+                                          : null,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Icon(
+                                    () {
+                                      final st = weekStatuses[i];
+                                      if (st.total > 0 &&
+                                          st.done == st.total) {
+                                        return Icons.check_circle_rounded;
+                                      }
+                                      if (st.isPast && st.done == 0) {
+                                        return Icons
+                                            .remove_circle_outline_rounded;
+                                      }
+                                      return Icons.radio_button_unchecked;
+                                    }(),
+                                    size: 16,
+                                    color: () {
+                                      final st = weekStatuses[i];
+                                      if (st.total > 0 &&
+                                          st.done == st.total) {
+                                        return positive;
+                                      }
+                                      if (st.isPast && st.done == 0) {
+                                        return muted.withValues(alpha: 0.5);
+                                      }
+                                      return accent;
+                                    }(),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    weekStatuses[i].total > 0
+                                        ? '${weekStatuses[i].done}/${weekStatuses[i].total}'
+                                        : (weekStatuses[i].isPast
+                                              ? 'Pass.'
+                                              : 'Livre'),
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: muted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    totalMonthConfirmed > 0
+                        ? 'Confirmado nas semanas deste mês: ${CurrencyUtils.formatCents(totalMonthConfirmed)} (toque em uma semana para abrir).'
+                        : 'Nenhuma separação confirmada nas semanas deste mês ainda. Toque em uma semana para começar.',
+                    style: TextStyle(fontSize: 11.8, color: muted),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+
+        // 4. Bills & Invoices with FULL box progress bars
+        const SizedBox(height: 22),
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 4),
+          child: Text(
+            'Contas por vencimento',
+            style: TextStyle(
+              fontSize: 15.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.2,
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            child: plan.bills.isEmpty
+                ? Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    child: Text(
+                      'Nenhuma conta neste mês.',
+                      style: TextStyle(color: muted, fontSize: 13.5),
+                    ),
+                  )
+                : Column(
+                    children: [
+                      for (var i = 0; i < plan.bills.length; i++) ...[
+                        if (i > 0) Divider(height: 1, color: borderOf(context)),
+                        Builder(
+                          builder: (context) {
+                            final item = plan.bills[i];
+                            final rawBox =
+                                boxById[item.boxId]?.balanceCents ??
+                                item.effectiveFullBoxBalanceCents;
+                            final prevPaid = _isPreviousMonthPaidFor(
+                              bill: item.bill,
+                              allBills: bills,
+                              allCards: cards,
+                              year: year,
+                              month: month,
+                            );
+                            final alloc = BillBoxAllocation.compute(
+                              rawBoxBalanceCents: rawBox,
+                              isPaidThisMonth: item.isPaidThisMonth,
+                              isPreviousMonthPaid: prevPaid,
+                              year: year,
+                              month: month,
+                            );
+                            final confirmedCur = _confirmedForBox(
+                              item.boxId,
+                              isNext: false,
+                            );
+                            final confirmedNext = _confirmedForBox(
+                              item.boxId,
+                              isNext: true,
+                            );
+                            final fullTarget = item.fullAmountCents;
+                            final isSharedSplit =
+                                item.bill.isShared &&
+                                item.shareCents > 0 &&
+                                item.shareCents < fullTarget;
+                            final double progressValue = item.isPaidThisMonth
+                                ? 1.0
+                                : (fullTarget > 0
+                                      ? (alloc.countedForMonthCents /
+                                                fullTarget)
+                                            .clamp(0.0, 1.0)
+                                      : 0.0);
+                            final Color barColor = item.isPaidThisMonth
+                                ? positive
+                                : (alloc.isWaitingPreviousPayment
+                                      ? kWarnColor
+                                      : (progressValue >= 1.0
+                                            ? positive
+                                            : accent));
+                            final statusLine = () {
+                              if (item.autoDeducted) {
+                                return item.isPaidThisMonth
+                                    ? 'Abate automático • Paga'
+                                    : 'Abate automático da renda';
+                              }
+                              if (item.isPaidThisMonth) {
+                                if (alloc.reservedForNextMonthCents > 0) {
+                                  return 'Paga • Guardado p/ $nextLabel: ${CurrencyUtils.formatCents(alloc.reservedForNextMonthCents)}';
+                                }
+                                return 'Paga neste mês';
+                              }
+                              if (alloc.isWaitingPreviousPayment) {
+                                return alloc.heldForPreviousMonthCents > 0
+                                    ? 'Aguardando pagto. de $prevLabel (${CurrencyUtils.formatCents(alloc.heldForPreviousMonthCents)} ainda é de $prevLabel)'
+                                    : 'Aguardando pagto. de $prevLabel';
+                              }
+                              final base =
+                                  'Caixinha: ${CurrencyUtils.formatCents(alloc.countedForMonthCents)} de ${CurrencyUtils.formatCents(fullTarget)}';
+                              return confirmedCur > 0
+                                  ? '$base • Confirmado: ${CurrencyUtils.formatCents(confirmedCur)}'
+                                  : base;
+                            }();
+
+                            return InkWell(
+                              onTap: () => onTogglePaid(
+                                item.bill,
+                                item.isPaidThisMonth,
+                                targetYear: item.dueYear ?? year,
+                                targetMonth: item.dueMonth ?? month,
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 14,
+                                ),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Padding(
+                                      padding: const EdgeInsets.only(
+                                        top: 2,
+                                        right: 12,
+                                      ),
+                                      child: Icon(
+                                        item.isPaidThisMonth
+                                            ? Icons.check_circle_rounded
+                                            : Icons
+                                                  .radio_button_unchecked_rounded,
+                                        size: 21,
+                                        color: item.isPaidThisMonth
+                                            ? positive
+                                            : borderOf(context),
+                                      ),
+                                    ),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Row(
+                                            children: [
+                                              Expanded(
+                                                child: Text(
+                                                  item.bill.name,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontWeight: FontWeight.w700,
+                                                    fontSize: 14.5,
+                                                    decoration:
+                                                        item.isPaidThisMonth
+                                                        ? TextDecoration
+                                                              .lineThrough
+                                                        : null,
+                                                    color: item.isPaidThisMonth
+                                                        ? muted
+                                                        : null,
+                                                  ),
+                                                ),
+                                              ),
+                                              const SizedBox(width: 8),
+                                              Text(
+                                                CurrencyUtils.formatCents(
+                                                  fullTarget,
+                                                ),
+                                                style: TextStyle(
+                                                  fontWeight: FontWeight.w800,
+                                                  fontSize: 14.5,
+                                                  color: item.isPaidThisMonth
+                                                      ? muted
+                                                      : null,
+                                                  fontFeatures: const [
+                                                    FontFeature.tabularFigures(),
+                                                  ],
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            'Venc. ${item.dueDateLabel(month)}'
+                                            '${isSharedSplit ? ' • Sua parte: ${CurrencyUtils.formatCents(item.shareCents)}' : ''}'
+                                            '${item.bill.isInstallment ? ' • Parcelada' : ''}'
+                                            '${item.bill.isGoal ? ' • Objetivo' : ''}',
+                                            style: TextStyle(
+                                              fontSize: 11.8,
+                                              color: muted,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            statusLine,
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w600,
+                                              color:
+                                                  alloc.isWaitingPreviousPayment &&
+                                                      !item.isPaidThisMonth
+                                                  ? kWarnColor
+                                                  : (item.isPaidThisMonth
+                                                        ? positive
+                                                        : muted),
+                                            ),
+                                          ),
+                                          if (item.isPaidThisMonth &&
+                                              confirmedNext > 0) ...[
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              'Confirmado p/ $nextLabel nas semanas deste mês: ${CurrencyUtils.formatCents(confirmedNext)}',
+                                              style: TextStyle(
+                                                fontSize: 11.4,
+                                                color: muted,
+                                              ),
+                                            ),
+                                          ],
+                                          if (!item.autoDeducted &&
+                                              fullTarget > 0) ...[
+                                            const SizedBox(height: 7),
+                                            ClipRRect(
+                                              borderRadius:
+                                                  BorderRadius.circular(999),
+                                              child: LinearProgressIndicator(
+                                                value: progressValue,
+                                                minHeight: 5,
+                                                backgroundColor:
+                                                    borderOf(context).withValues(
+                                                      alpha: 0.45,
+                                                    ),
+                                                valueColor:
+                                                    AlwaysStoppedAnimation<
+                                                      Color
+                                                    >(barColor),
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ],
+                    ],
+                  ),
+          ),
+        ),
+
+        // 5. General Saving Boxes with FULL balance & confirmed deposits
+        if (plan.boxes.isNotEmpty) ...[
+          const SizedBox(height: 22),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 4),
+            child: Text(
+              'Caixinhas do mês',
+              style: TextStyle(
+                fontSize: 15.5,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.2,
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+              child: Column(
+                children: [
+                  for (var i = 0; i < plan.boxes.length; i++) ...[
+                    if (i > 0) Divider(height: 1, color: borderOf(context)),
+                    Builder(
+                      builder: (context) {
+                        final b = plan.boxes[i];
+                        final liveBox = boxById[b.box.id] ?? b.box;
+                        final fullMonthly = CurrencyUtils.toMonthlyCents(
+                          liveBox.allocationCents,
+                          liveBox.period,
+                        );
+                        final confirmed = _confirmedForBox(liveBox.id);
+                        final isSplit =
+                            b.monthlyCents > 0 && b.monthlyCents < fullMonthly;
+                        final target = liveBox.goalCents > 0
+                            ? liveBox.goalCents
+                            : fullMonthly;
+                        final progress = target > 0
+                            ? (liveBox.balanceCents / target).clamp(0.0, 1.0)
+                            : 0.0;
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      liveBox.name,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 14.5,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    CurrencyUtils.formatCents(fullMonthly),
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 14.5,
+                                      fontFeatures: [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                'Caixinha completa: ${CurrencyUtils.formatCents(liveBox.balanceCents)}'
+                                '${liveBox.goalCents > 0 ? ' / meta ${CurrencyUtils.formatCents(liveBox.goalCents)}' : ''}'
+                                '${isSplit ? ' • Sua parte: ${CurrencyUtils.formatCents(b.monthlyCents)}' : ''}',
+                                style: TextStyle(fontSize: 12, color: muted),
+                              ),
+                              if (confirmed > 0) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  'Confirmado nas semanas deste mês: ${CurrencyUtils.formatCents(confirmed)}',
+                                  style: TextStyle(
+                                    fontSize: 11.6,
+                                    fontWeight: FontWeight.w600,
+                                    color: positive,
+                                  ),
+                                ),
+                              ],
+                              if (target > 0) ...[
+                                const SizedBox(height: 7),
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(999),
+                                  child: LinearProgressIndicator(
+                                    value: progress,
+                                    minHeight: 5,
+                                    backgroundColor: borderOf(context)
+                                        .withValues(alpha: 0.45),
+                                    valueColor: AlwaysStoppedAnimation<Color>(
+                                      progress >= 1.0 ? positive : accent,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
 class _CleanWeekStrip extends StatelessWidget {
   const _CleanWeekStrip({
     required this.weeks,
@@ -887,11 +1816,15 @@ class _CleanWeekStrip extends StatelessWidget {
 
 class _CleanWeekView extends StatelessWidget {
   const _CleanWeekView({
+    required this.year,
+    required this.month,
     required this.weeks,
     required this.activeWeekIndex,
     required this.minimum,
     required this.boxes,
     required this.profile,
+    required this.bills,
+    required this.cards,
     required this.depositedKeys,
     required this.paidBillIds,
     required this.depositedRecords,
@@ -903,11 +1836,15 @@ class _CleanWeekView extends StatelessWidget {
     this.otherMemberPlans = const <({FamilyMember member, MonthPlan plan})>[],
   });
 
+  final int year;
+  final int month;
   final List<WeekPlan> weeks;
   final int activeWeekIndex;
   final int minimum;
   final List<PlannedBox> boxes;
   final UserProfile profile;
+  final List<Bill> bills;
+  final List<CreditCard> cards;
   final Set<String> depositedKeys;
   final Set<String> paidBillIds;
   final List<({String label, int amountCents})> depositedRecords;
@@ -920,7 +1857,7 @@ class _CleanWeekView extends StatelessWidget {
     String itemKey,
   )
   onDeposit;
-  final Future<void> Function(Bill bill, bool currentlyPaid) onTogglePaid;
+  final Future<void> Function(Bill bill, bool currentlyPaid, {int? targetYear, int? targetMonth}) onTogglePaid;
   final VoidCallback onOpenMissedDays;
   final List<({FamilyMember member, MonthPlan plan})> otherMemberPlans;
 
@@ -991,30 +1928,71 @@ class _CleanWeekView extends StatelessWidget {
         week.autoDeductedCents;
     final isTight = week.freeCents < 0 || week.belowMinimum;
 
-    final readyDueItems = week.billsDue
-        .where((due) {
-          if (due.isPaidThisMonth) return true;
-          var addedInMonthUpToThisWeek = 0;
-          for (var w = 0; w <= activeWeekIndex; w++) {
-            if (weeks[w].isPastWeek) continue;
-            for (final s in weeks[w].separations) {
-              if (s.billId == due.bill.id && !s.isNextMonthReserve) {
-                addedInMonthUpToThisWeek += s.amountCents;
+    final readyDueItems = <({PlannedBill item, int missingCents})>[];
+    for (final due in week.billsDue) {
+      if (due.isPaidThisMonth) {
+        readyDueItems.add((item: due, missingCents: 0));
+        continue;
+      }
+      final isTargetNextMonth =
+          (due.dueYear != null && due.dueMonth != null) &&
+          (due.dueYear != year || due.dueMonth != month);
+      var familyAddedInMonthUpToThisWeek = 0;
+      for (var w = 0; w <= activeWeekIndex; w++) {
+        if (weeks[w].isPastWeek) continue;
+        for (final s in weeks[w].separations) {
+          if (s.billId == due.bill.id &&
+              s.isNextMonthReserve == isTargetNextMonth) {
+            familyAddedInMonthUpToThisWeek += s.amountCents;
+          }
+        }
+        for (final om in otherMemberPlans) {
+          if (w < om.plan.weeks.length && !om.plan.weeks[w].isPastWeek) {
+            for (final s in om.plan.weeks[w].separations) {
+              if (s.billId == due.bill.id &&
+                  s.isNextMonthReserve == isTargetNextMonth) {
+                familyAddedInMonthUpToThisWeek += s.amountCents;
               }
             }
           }
-          final projectedBox = due.boxBalanceCents + addedInMonthUpToThisWeek;
-          if (due.bill.isGoal) {
-            final totalReady =
-                due.bill.downPaymentCents +
-                due.bill.paidInstallmentsCents +
-                projectedBox;
-            return due.bill.totalDebtCents > 0 &&
-                totalReady >= due.bill.totalDebtCents;
-          }
-          return projectedBox >= due.shareCents;
-        })
-        .toList(growable: false);
+        }
+      }
+      // Always evaluate using the FULL family box balance (never 50/50)
+      // and respect the rule that future months only count previous box
+      // savings if the previous month's bill is already paid.
+      final prevPaid = _isPreviousMonthPaidFor(
+        bill: due.bill,
+        allBills: bills,
+        allCards: cards,
+        year: due.dueYear ?? year,
+        month: due.dueMonth ?? month,
+      );
+      final alloc = BillBoxAllocation.compute(
+        rawBoxBalanceCents: due.effectiveFullBoxBalanceCents,
+        isPaidThisMonth: false,
+        isPreviousMonthPaid: prevPaid,
+        year: due.dueYear ?? year,
+        month: due.dueMonth ?? month,
+      );
+      final projectedFullBox =
+          alloc.countedForMonthCents + familyAddedInMonthUpToThisWeek;
+      if (due.bill.isGoal) {
+        final totalReady =
+            due.bill.downPaymentCents +
+            due.bill.paidInstallmentsCents +
+            projectedFullBox;
+        if (due.bill.totalDebtCents > 0 &&
+            totalReady >= due.bill.totalDebtCents) {
+          readyDueItems.add((item: due, missingCents: 0));
+        }
+        continue;
+      }
+      // Never hide a pending bill from its scheduled payment week;
+      // show clearly whether the box is ready or how much is still missing.
+      final missing = (due.fullAmountCents - projectedFullBox)
+          .clamp(0, due.fullAmountCents);
+      readyDueItems.add((item: due, missingCents: missing));
+    }
 
     final pendingSeparationKeys = <String>[
       for (var i = 0; i < week.separations.length; i++)
@@ -1298,10 +2276,13 @@ class _CleanWeekView extends StatelessWidget {
                   for (var i = 0; i < readyDueItems.length; i++) ...[
                     if (i > 0) Divider(height: 1, color: borderOf(context)),
                     _WeekDueActionRow(
-                      item: readyDueItems[i],
+                      item: readyDueItems[i].item,
+                      missingCents: readyDueItems[i].missingCents,
                       onTogglePaid: () => onTogglePaid(
-                        readyDueItems[i].bill,
-                        readyDueItems[i].isPaidThisMonth,
+                        readyDueItems[i].item.bill,
+                        readyDueItems[i].item.isPaidThisMonth,
+                        targetYear: readyDueItems[i].item.dueYear,
+                        targetMonth: readyDueItems[i].item.dueMonth,
                       ),
                     ),
                   ],
@@ -1352,8 +2333,7 @@ class _CleanWeekView extends StatelessWidget {
                                 paid || depositedKeys.contains(sepKey);
                             var displaySep = sep;
                             if (otherMemberPlans.isNotEmpty &&
-                                sep.billId.isNotEmpty &&
-                                !sep.isNextMonthReserve) {
+                                sep.billId.isNotEmpty) {
                               // Compute EXACT real family accumulated balance
                               // (initial box balance + actual separations of ALL
                               // family members up to this week) — zero estimation!
@@ -1362,7 +2342,8 @@ class _CleanWeekView extends StatelessWidget {
                                 if (weeks[w].isPastWeek) continue;
                                 for (final s in weeks[w].separations) {
                                   if (s.billId == sep.billId &&
-                                      !s.isNextMonthReserve) {
+                                      s.isNextMonthReserve ==
+                                          sep.isNextMonthReserve) {
                                     initialFamilyBal = s.currentBoxBalanceCents;
                                     break;
                                   }
@@ -1372,13 +2353,35 @@ class _CleanWeekView extends StatelessWidget {
                                   break;
                                 }
                               }
+                              if (!sep.isNextMonthReserve) {
+                                final liveBill = bills
+                                    .where((b) => b.id == sep.billId)
+                                    .firstOrNull;
+                                final liveCard = cards
+                                    .where((c) => c.linkedBoxId == sep.billId)
+                                    .firstOrNull;
+                                final prev = DateTime(year, month - 1, 1);
+                                final prevPaid =
+                                    liveBill?.isPaidFor(prev.year, prev.month) ??
+                                    liveCard?.isPaidFor(prev.year, prev.month) ??
+                                    true;
+                                final alloc = BillBoxAllocation.compute(
+                                  rawBoxBalanceCents: initialFamilyBal,
+                                  isPaidThisMonth: false,
+                                  isPreviousMonthPaid: prevPaid,
+                                  year: year,
+                                  month: month,
+                                );
+                                initialFamilyBal = alloc.countedForMonthCents;
+                              }
                               var prevFamilyAdded = 0;
                               var thisWeekFamilyAdded = sep.amountCents;
                               for (var w = 0; w < activeWeekIndex; w++) {
                                 if (weeks[w].isPastWeek) continue;
                                 for (final s in weeks[w].separations) {
                                   if (s.billId == sep.billId &&
-                                      !s.isNextMonthReserve) {
+                                      s.isNextMonthReserve ==
+                                          sep.isNextMonthReserve) {
                                     prevFamilyAdded += s.amountCents;
                                   }
                                 }
@@ -1388,7 +2391,8 @@ class _CleanWeekView extends StatelessWidget {
                                     for (final s
                                         in om.plan.weeks[w].separations) {
                                       if (s.billId == sep.billId &&
-                                          !s.isNextMonthReserve) {
+                                          s.isNextMonthReserve ==
+                                              sep.isNextMonthReserve) {
                                         prevFamilyAdded += s.amountCents;
                                       }
                                     }
@@ -1407,7 +2411,8 @@ class _CleanWeekView extends StatelessWidget {
                                           .weeks[activeWeekIndex]
                                           .separations) {
                                     if (s.billId == sep.billId &&
-                                        !s.isNextMonthReserve) {
+                                        s.isNextMonthReserve ==
+                                            sep.isNextMonthReserve) {
                                       thisWeekFamilyAdded += s.amountCents;
                                     }
                                   }
@@ -1444,6 +2449,10 @@ class _CleanWeekView extends StatelessWidget {
                             }
                             return _CleanSeparationItemRow(
                               item: displaySep,
+                              nextMonthLabel: _shortMonthLabel(
+                                month == 12 ? year + 1 : year,
+                                month == 12 ? 1 : month + 1,
+                              ),
                               isDone: alreadyTapped,
                               onDeposit:
                                   !alreadyTapped &&
@@ -1693,21 +2702,26 @@ class _StatCol extends StatelessWidget {
 class _CleanSeparationItemRow extends StatelessWidget {
   const _CleanSeparationItemRow({
     required this.item,
+    this.nextMonthLabel,
     this.isDone = false,
     this.onDeposit,
   });
 
   final WeekSeparationItem item;
+  final String? nextMonthLabel;
   final bool isDone;
   final VoidCallback? onDeposit;
 
   @override
   Widget build(BuildContext context) {
     final accent = accentOf(context);
+    final nextTag = nextMonthLabel != null && nextMonthLabel!.isNotEmpty
+        ? 'Próx. mês ($nextMonthLabel) • '
+        : 'Próx. mês • ';
     final baseSubtitle = item.isAlreadyCovered
-        ? 'Já guardado • ${CurrencyUtils.formatCents(item.currentBoxBalanceCents)}'
-        : '${item.isNextMonthReserve ? 'Próx. mês • ' : 'Dia ${item.dueDay} • '}'
-              'Acumulado ${CurrencyUtils.formatCents(item.currentBoxBalanceCents)} → '
+        ? 'Caixinha completa • Já guardado ${CurrencyUtils.formatCents(item.currentBoxBalanceCents)}'
+        : '${item.isNextMonthReserve ? nextTag : 'Dia ${item.dueDay} • '}'
+              'Caixinha ${CurrencyUtils.formatCents(item.currentBoxBalanceCents)} → '
               '${CurrencyUtils.formatCents(item.expectedBoxBalanceCents)}';
     String? progressNote;
     if (item.totalTargetCents > 0) {
@@ -1797,10 +2811,15 @@ class _CleanSeparationItemRow extends StatelessWidget {
 }
 
 class _WeekDueActionRow extends StatelessWidget {
-  const _WeekDueActionRow({required this.item, required this.onTogglePaid});
+  const _WeekDueActionRow({
+    required this.item,
+    required this.onTogglePaid,
+    this.missingCents = 0,
+  });
 
   final PlannedBill item;
   final VoidCallback onTogglePaid;
+  final int missingCents;
 
   @override
   Widget build(BuildContext context) {
@@ -1814,9 +2833,9 @@ class _WeekDueActionRow extends StatelessWidget {
         : (bill.isInstallment ? 'Pagar parcela' : 'Pagar');
     final statusText = item.isPaidThisMonth
         ? 'Concluído'
-        : (item.isCoveredByBox
-              ? 'Pronto na caixinha'
-              : 'Falta ${CurrencyUtils.formatCents(item.remainingCents)} na caixinha');
+        : (missingCents > 0
+            ? 'Falta ${CurrencyUtils.formatCents(missingCents)} na caixinha'
+            : 'Pronto na caixinha');
 
     return InkWell(
       onTap: onTogglePaid,
@@ -1850,7 +2869,9 @@ class _WeekDueActionRow extends StatelessWidget {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    '$actionVerb • Dia ${bill.dueDay} • $statusText',
+                    item.dueMonth != null
+                        ? '$actionVerb • Venc. ${item.dueDateLabel(item.dueMonth!)} • $statusText'
+                        : '$actionVerb • Dia ${bill.dueDay} • $statusText',
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 12, color: muted),
                   ),
@@ -1907,7 +2928,8 @@ class _CleanBoxItemRow extends StatelessWidget {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  'Caixinha • Tem ${CurrencyUtils.formatCents(box.box.balanceCents)}',
+                  'Caixinha completa • Tem ${CurrencyUtils.formatCents(box.box.balanceCents)}'
+                  '${(weeklyTarget > 0 && box.box.assigneeUid.isEmpty) ? ' • Sua parte' : ''}',
                   style: TextStyle(fontSize: 12.2, color: mutedOf(context)),
                 ),
               ],
@@ -2186,303 +3208,6 @@ class _CleanMonthlyView extends StatelessWidget {
           ),
         ],
       ],
-    );
-  }
-}
-
-class _AiThreePlansSheet extends StatefulWidget {
-  const _AiThreePlansSheet({
-    required this.familyId,
-    required this.uid,
-    required this.monthKey,
-    required this.monthLabel,
-    required this.availableWeeks,
-    required this.isCurrentMonth,
-    required this.onApplied,
-  });
-
-  final String familyId;
-  final String uid;
-  final String monthKey;
-  final String monthLabel;
-  final int availableWeeks;
-  final bool isCurrentMonth;
-  final ValueChanged<String> onApplied;
-
-  @override
-  State<_AiThreePlansSheet> createState() => _AiThreePlansSheetState();
-}
-
-class _AiThreePlansSheetState extends State<_AiThreePlansSheet> {
-  List<AiPlanOption>? _plans;
-  String? _error;
-  String? _applyingId;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    setState(() {
-      _plans = null;
-      _error = null;
-    });
-    try {
-      final result = await AiPlanService.instance.fetchThreePlans(
-        familyId: widget.familyId,
-        uid: widget.uid,
-        monthKey: widget.monthKey,
-        monthLabel: widget.monthLabel,
-        availableWeeks: widget.availableWeeks,
-      );
-      if (mounted) {
-        setState(() => _plans = result);
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
-      }
-    }
-  }
-
-  Future<void> _apply(AiPlanOption option) async {
-    setState(() => _applyingId = option.id);
-    try {
-      await AiPlanService.instance.applyPlan(
-        familyId: widget.familyId,
-        uid: widget.uid,
-        monthKey: widget.monthKey,
-        monthLabel: widget.monthLabel,
-        isCurrentMonth: widget.isCurrentMonth,
-        plan: option,
-      );
-      if (!mounted) return;
-      Navigator.of(context).pop();
-      widget.onApplied(option.title);
-    } catch (e) {
-      if (mounted) {
-        setState(() => _applyingId = null);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
-        );
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bg = isDark ? MiudoColors.cardDark : Colors.white;
-    final accent = accentOf(context);
-    final muted = mutedOf(context);
-
-    return Container(
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.of(context).size.height * 0.86,
-      ),
-      padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Center(
-            child: Container(
-              width: 38,
-              height: 4,
-              decoration: BoxDecoration(
-                color: borderOf(context),
-                borderRadius: BorderRadius.circular(999),
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Icon(Icons.auto_awesome_rounded, color: accent, size: 22),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Planejar ${widget.monthLabel} com IA',
-                  style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -0.3,
-                  ),
-                ),
-              ),
-              IconButton(
-                onPressed: () => Navigator.of(context).pop(),
-                icon: const Icon(Icons.close_rounded),
-              ),
-            ],
-          ),
-          Text(
-            'Escolha 1 dos 3 planos criados pelo Miúdo IA para aplicar em toda a família.',
-            style: TextStyle(fontSize: 13, color: muted),
-          ),
-          const SizedBox(height: 16),
-          if (_error != null) ...[
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: kWarnColor.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Não consegui gerar os planos agora',
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w800,
-                      color: kWarnColor,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(_error!, style: TextStyle(fontSize: 12.5, color: muted)),
-                  const SizedBox(height: 10),
-                  FilledButton.tonal(
-                    onPressed: _load,
-                    child: const Text('Tentar novamente'),
-                  ),
-                ],
-              ),
-            ),
-          ] else if (_plans == null) ...[
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 40),
-              child: Column(
-                children: [
-                  CircularProgressIndicator(color: accent),
-                  const SizedBox(height: 16),
-                  Text(
-                    'Analisando contas, parcelas e renda da família...',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 13.5, color: muted),
-                  ),
-                ],
-              ),
-            ),
-          ] else ...[
-            Flexible(
-              child: ListView.separated(
-                shrinkWrap: true,
-                itemCount: _plans!.length,
-                separatorBuilder: (_, _) => const SizedBox(height: 12),
-                itemBuilder: (context, idx) {
-                  final p = _plans![idx];
-                  final isApplying = _applyingId == p.id;
-                  return Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: isDark
-                          ? MiudoColors.inputDark
-                          : MiudoColors.inputLight,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: idx == 0
-                            ? accent.withValues(alpha: 0.5)
-                            : borderOf(context),
-                      ),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                p.title,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 15.5,
-                                ),
-                              ),
-                            ),
-                            if (p.badge.isNotEmpty)
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 4,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: accent.withValues(alpha: 0.14),
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                                child: Text(
-                                  p.badge,
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: accent,
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          p.description,
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: muted,
-                            height: 1.35,
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 6,
-                          children: [
-                            if (p.estimatedWeeklyFreeText.isNotEmpty)
-                              MiniBadge(
-                                text: p.estimatedWeeklyFreeText,
-                                color: accent,
-                              ),
-                            MiniBadge(
-                              text:
-                                  'Mercado: ${CurrencyUtils.formatCents(p.groceryBudgetMonthlyCents)}',
-                            ),
-                            MiniBadge(
-                              text:
-                                  'Imprev.: ${CurrencyUtils.formatCents(p.emergencyReserveMonthlyCents)}',
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        SizedBox(
-                          width: double.infinity,
-                          child: FilledButton(
-                            onPressed: _applyingId != null
-                                ? null
-                                : () => _apply(p),
-                            child: isApplying
-                                ? const SizedBox(
-                                    width: 18,
-                                    height: 18,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: Colors.white,
-                                    ),
-                                  )
-                                : const Text('Aplicar este plano'),
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-              ),
-            ),
-          ],
-        ],
-      ),
     );
   }
 }

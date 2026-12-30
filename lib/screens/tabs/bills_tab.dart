@@ -9,6 +9,7 @@ import '../../services/auth_family_service.dart';
 import '../../services/planning_service.dart';
 import '../../theme/miudo_theme.dart';
 import '../../utils/currency_utils.dart';
+import '../../utils/goal_planner.dart';
 import '../../utils/month_planner.dart';
 import '../../utils/week_calendar.dart';
 import '../../widgets/common.dart';
@@ -111,6 +112,9 @@ class _BillsTabState extends State<BillsTab> {
           uid: widget.uid,
           members: widget.data.members,
           plan: widget.data.plan,
+          data: widget.data,
+          defaultNextMonthReservePercent:
+              widget.data.family.nextMonthReservePercent,
           bill: bill,
           initialKind: defaultKind,
         ),
@@ -144,6 +148,7 @@ class _BillsTabState extends State<BillsTab> {
         bill: bill,
         monthKey: monthKey,
         paid: !currentlyPaid,
+        replan: true,
       );
       if (context.mounted) {
         final dateStr = paidDate == null
@@ -153,7 +158,7 @@ class _BillsTabState extends State<BillsTab> {
           SnackBar(
             content: Text(
               !currentlyPaid
-                  ? '"${bill.name}" paga$dateStr! Removida do planejamento deste mês.'
+                  ? '"${bill.name}" paga$dateStr! O planejamento desta semana e das próximas foi reorganizado.'
                   : '"${bill.name}" marcada como pendente.',
             ),
           ),
@@ -204,6 +209,78 @@ class _BillsTabState extends State<BillsTab> {
       _BillsSection.goals => 'OBJETIVOS (POR MÊS)',
     };
     final addLabel = _section == _BillsSection.goals ? 'Novo' : 'Nova';
+
+    final prevDate = DateTime(_selectedYear, _selectedMonth - 1, 1);
+    final nextDate = DateTime(_selectedYear, _selectedMonth + 1, 1);
+    final prevMonthLabel = _shortMonthLabel(prevDate.year, prevDate.month);
+    final curMonthLabel = _shortMonthLabel(_selectedYear, _selectedMonth);
+    final nextMonthLabel = _shortMonthLabel(nextDate.year, nextDate.month);
+
+    final allocations = <String, BillBoxAllocation>{
+      for (final b in visibleBills)
+        b.id: BillBoxAllocation.compute(
+          rawBoxBalanceCents: boxByBillId[b.id]?.balanceCents ?? 0,
+          isPaidThisMonth: b.isPaidFor(_selectedYear, _selectedMonth),
+          isPreviousMonthPaid: b.isPaidFor(prevDate.year, prevDate.month),
+          year: _selectedYear,
+          month: _selectedMonth,
+        ),
+    };
+    final savedForThisMonthCents = visibleBills
+        .where((b) => !b.autoDeduct)
+        .fold<int>(
+          0,
+          (sum, b) => sum + (allocations[b.id]?.countedForMonthCents ?? 0),
+        );
+    final savedForNextMonthCents = visibleBills
+        .where((b) => !b.autoDeduct)
+        .fold<int>(
+          0,
+          (sum, b) => sum + (allocations[b.id]?.reservedForNextMonthCents ?? 0),
+        );
+    final heldForPrevMonthCents = visibleBills
+        .where((b) => !b.autoDeduct)
+        .fold<int>(
+          0,
+          (sum, b) => sum + (allocations[b.id]?.heldForPreviousMonthCents ?? 0),
+        );
+
+    final pendingVisible = visibleBills
+        .where((b) => !b.isPaidFor(_selectedYear, _selectedMonth))
+        .toList(growable: false);
+    final paidVisible = visibleBills
+        .where((b) => b.isPaidFor(_selectedYear, _selectedMonth))
+        .toList(growable: false);
+
+    Widget buildBillsCard(List<Bill> items) => Card(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+        child: Column(
+          children: [
+            for (var i = 0; i < items.length; i++) ...[
+              if (i > 0) Divider(height: 1, color: borderOf(context)),
+              _BillTile(
+                bill: items[i],
+                payerName: items[i].isShared
+                    ? null
+                    : data.memberName(items[i].assigneeUid),
+                allocation: allocations[items[i].id]!,
+                prevMonthLabel: prevMonthLabel,
+                currentMonthLabel: curMonthLabel,
+                nextMonthLabel: nextMonthLabel,
+                onTap: () => _openForm(context, bill: items[i]),
+                onTogglePaid: () => _togglePaid(
+                  context,
+                  items[i],
+                  currentMonthKey,
+                  items[i].isPaidFor(_selectedYear, _selectedMonth),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
 
     return TabPage(
       children: [
@@ -384,37 +461,167 @@ class _BillsTabState extends State<BillsTab> {
             },
             onAction: () => _openForm(context),
           )
-        else
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-              child: Column(
-                children: [
-                  for (var i = 0; i < visibleBills.length; i++) ...[
-                    if (i > 0) Divider(height: 1, color: borderOf(context)),
-                    _BillTile(
-                      bill: visibleBills[i],
-                      payerName: visibleBills[i].isShared
-                          ? null
-                          : data.memberName(visibleBills[i].assigneeUid),
-                      linkedBoxBalanceCents:
-                          boxByBillId[visibleBills[i].id]?.balanceCents ?? 0,
-                      isPaidThisMonth:
-                          visibleBills[i].isPaidFor(_selectedYear, _selectedMonth),
-                      onTap: () => _openForm(context, bill: visibleBills[i]),
-                      onTogglePaid: () => _togglePaid(
-                        context,
-                        visibleBills[i],
-                        currentMonthKey,
-                        visibleBills[i].isPaidFor(_selectedYear, _selectedMonth),
-                      ),
-                    ),
-                  ],
-                ],
+        else ...[
+          if (visibleBills.any((b) => !b.autoDeduct)) ...[
+            _BillsBoxSummaryCard(
+              currentMonthLabel: curMonthLabel,
+              nextMonthLabel: nextMonthLabel,
+              prevMonthLabel: prevMonthLabel,
+              savedForThisMonthCents: savedForThisMonthCents,
+              savedForNextMonthCents: savedForNextMonthCents,
+              heldForPrevMonthCents: heldForPrevMonthCents,
+            ),
+            const SizedBox(height: 16),
+          ],
+          if (pendingVisible.isNotEmpty) ...[
+            if (paidVisible.isNotEmpty) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+                child: Text(
+                  'Pendentes em $curMonthLabel (${pendingVisible.length})',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                    color: mutedOf(context),
+                  ),
+                ),
+              ),
+            ],
+            buildBillsCard(pendingVisible),
+          ],
+          if (paidVisible.isNotEmpty) ...[
+            if (pendingVisible.isNotEmpty) const SizedBox(height: 18),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+              child: Text(
+                savedForNextMonthCents > 0
+                    ? 'Pagas • Guardado para $nextMonthLabel (${paidVisible.length})'
+                    : 'Pagas em $curMonthLabel (${paidVisible.length})',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w800,
+                  color: positiveColorOf(context),
+                ),
+              ),
+            ),
+            buildBillsCard(paidVisible),
+          ],
+        ],
+      ],
+    );
+  }
+}
+
+String _shortMonthLabel(int year, int month) {
+  const names = [
+    'Jan',
+    'Fev',
+    'Mar',
+    'Abr',
+    'Mai',
+    'Jun',
+    'Jul',
+    'Ago',
+    'Set',
+    'Out',
+    'Nov',
+    'Dez',
+  ];
+  return '${names[(month - 1).clamp(0, 11)]}/${(year % 100).toString().padLeft(2, '0')}';
+}
+
+class _BillsBoxSummaryCard extends StatelessWidget {
+  const _BillsBoxSummaryCard({
+    required this.currentMonthLabel,
+    required this.nextMonthLabel,
+    required this.prevMonthLabel,
+    required this.savedForThisMonthCents,
+    required this.savedForNextMonthCents,
+    required this.heldForPrevMonthCents,
+  });
+
+  final String currentMonthLabel;
+  final String nextMonthLabel;
+  final String prevMonthLabel;
+  final int savedForThisMonthCents;
+  final int savedForNextMonthCents;
+  final int heldForPrevMonthCents;
+
+  @override
+  Widget build(BuildContext context) {
+    final muted = mutedOf(context);
+    final positive = positiveColorOf(context);
+    Widget col(String label, int cents, Color? color) => Expanded(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 11, color: muted),
+          ),
+          const SizedBox(height: 2),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              CurrencyUtils.formatCents(cents),
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w800,
+                color: color,
+                fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
           ),
-      ],
+        ],
+      ),
+    );
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Situação das caixinhas (valor completo)',
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                color: muted,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                col('Para $currentMonthLabel', savedForThisMonthCents, null),
+                const SizedBox(width: 10),
+                col(
+                  'Para $nextMonthLabel',
+                  savedForNextMonthCents,
+                  savedForNextMonthCents > 0 ? positive : null,
+                ),
+                if (heldForPrevMonthCents > 0) ...[
+                  const SizedBox(width: 10),
+                  col('Preso $prevMonthLabel', heldForPrevMonthCents, kWarnColor),
+                ],
+              ],
+            ),
+            if (heldForPrevMonthCents > 0) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Valores de $prevMonthLabel só entram em $currentMonthLabel depois que a conta de $prevMonthLabel for paga.',
+                style: const TextStyle(
+                  fontSize: 11.4,
+                  fontWeight: FontWeight.w600,
+                  color: kWarnColor,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }
@@ -423,30 +630,42 @@ class _BillTile extends StatelessWidget {
   const _BillTile({
     required this.bill,
     required this.payerName,
-    required this.linkedBoxBalanceCents,
-    required this.isPaidThisMonth,
+    required this.allocation,
+    required this.prevMonthLabel,
+    required this.currentMonthLabel,
+    required this.nextMonthLabel,
     required this.onTap,
     required this.onTogglePaid,
   });
 
   final Bill bill;
   final String? payerName;
-  final int linkedBoxBalanceCents;
-  final bool isPaidThisMonth;
+  final BillBoxAllocation allocation;
+  final String prevMonthLabel;
+  final String currentMonthLabel;
+  final String nextMonthLabel;
   final VoidCallback onTap;
   final VoidCallback onTogglePaid;
 
+  bool get isPaidThisMonth => allocation.isPaidThisMonth;
+
   String _subtitle() {
     if (bill.isGoal) {
+      final startDate = bill.parsedGoalStartDate;
+      final targetDate = bill.parsedGoalTargetDate;
       final parts = <String>[
+        if (startDate != null)
+          'Início: ${GoalPlanner.formatDateBr(startDate)}',
+        if (targetDate != null)
+          'Meta: ${GoalPlanner.formatDateBr(targetDate)}',
         if (bill.goalMonths > 0)
           'Plano de ${bill.goalMonths} ${bill.goalMonths == 1 ? 'mês' : 'meses'}',
         bill.isInstallmentPaidOff
             ? 'Meta atingida!'
             : 'Falta ${CurrencyUtils.formatCents(bill.remainingDebtCents)}',
       ];
-      if (linkedBoxBalanceCents > 0) {
-        parts.add('Guardado ${CurrencyUtils.formatCents(linkedBoxBalanceCents)}');
+      if (bill.isShared) {
+        parts.add('Dividida');
       }
       return parts.join(' • ');
     }
@@ -454,12 +673,8 @@ class _BillTile extends StatelessWidget {
     if (bill.invoiceOpenDay > 0) {
       parts.add('Abre dia ${bill.invoiceOpenDay}');
     }
-    if (bill.isInstallment) {
-      parts.add(
-        bill.isInstallmentPaidOff
-            ? 'Quitada'
-            : 'Falta ${CurrencyUtils.formatCents(bill.remainingDebtCents)} (${bill.remainingInstallmentsCount}x)',
-      );
+    if (bill.isInstallment && bill.isInstallmentPaidOff) {
+      parts.add('Quitada');
     } else if (bill.isVariable) {
       parts.add(
         bill.amountInputDay > 0
@@ -471,16 +686,76 @@ class _BillTile extends StatelessWidget {
       parts.add('Abate auto');
     } else if (payerName != null) {
       parts.add(payerName!);
+    } else {
+      parts.add('Dividida');
     }
-    if (linkedBoxBalanceCents > 0) {
-      parts.add('Guardado ${CurrencyUtils.formatCents(linkedBoxBalanceCents)}');
+    if (!bill.isGoal && (bill.nextMonthReservePercent ?? 0) > 0) {
+      parts.add('Próx. mês ${bill.nextMonthReservePercent}%');
     }
     return parts.join(' • ');
+  }
+
+  ({String text, Color color, double progress, bool showBar}) _boxStatus(
+    BuildContext context,
+  ) {
+    final accent = accentOf(context);
+    final positive = positiveColorOf(context);
+    final muted = mutedOf(context);
+    final fullAmount = bill.effectiveMonthlyAmountCents;
+
+    if (isPaidThisMonth) {
+      if (allocation.reservedForNextMonthCents > 0) {
+        final reservePct = bill.nextMonthReservePercent ?? 100;
+        final reserveTarget = reservePct > 0
+            ? (fullAmount * reservePct / 100).round()
+            : fullAmount;
+        final progress = reserveTarget > 0
+            ? (allocation.reservedForNextMonthCents / reserveTarget)
+                  .clamp(0.0, 1.0)
+            : 1.0;
+        return (
+          text:
+              'Próx. mês ($nextMonthLabel): ${CurrencyUtils.formatCents(allocation.reservedForNextMonthCents)} guardados',
+          color: positive,
+          progress: progress,
+          showBar: reserveTarget > 0,
+        );
+      }
+      return (
+        text: 'Paga • Nada guardado para $nextMonthLabel',
+        color: muted,
+        progress: 0.0,
+        showBar: false,
+      );
+    }
+
+    if (allocation.isWaitingPreviousPayment) {
+      return (
+        text: allocation.heldForPreviousMonthCents > 0
+            ? 'Aguardando $prevMonthLabel • ${CurrencyUtils.formatCents(allocation.heldForPreviousMonthCents)} na caixinha ainda é de $prevMonthLabel'
+            : 'Aguardando pagamento de $prevMonthLabel',
+        color: kWarnColor,
+        progress: 0.0,
+        showBar: fullAmount > 0,
+      );
+    }
+
+    final progress = fullAmount > 0
+        ? (allocation.countedForMonthCents / fullAmount).clamp(0.0, 1.0)
+        : 0.0;
+    return (
+      text:
+          'Para $currentMonthLabel • Guardado ${CurrencyUtils.formatCents(allocation.countedForMonthCents)} de ${CurrencyUtils.formatCents(fullAmount)}',
+      color: progress >= 1.0 ? positive : accent,
+      progress: progress,
+      showBar: fullAmount > 0,
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final accent = accentOf(context);
+    final status = _boxStatus(context);
     return InkWell(
       onTap: onTap,
       child: Padding(
@@ -521,8 +796,33 @@ class _BillTile extends StatelessWidget {
                   Text(
                     _subtitle(),
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12.2, color: mutedOf(context)),
+                    style: TextStyle(fontSize: 12.0, color: mutedOf(context)),
                   ),
+                  if (!bill.autoDeduct) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      status.text,
+                      style: TextStyle(
+                        fontSize: 11.8,
+                        fontWeight: FontWeight.w600,
+                        color: status.color,
+                      ),
+                    ),
+                    if (status.showBar) ...[
+                      const SizedBox(height: 6),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(999),
+                        child: LinearProgressIndicator(
+                          value: status.progress,
+                          minHeight: 5,
+                          backgroundColor:
+                              borderOf(context).withValues(alpha: 0.45),
+                          valueColor:
+                              AlwaysStoppedAnimation<Color>(status.color),
+                        ),
+                      ),
+                    ],
+                  ],
                 ],
               ),
             ),
@@ -551,6 +851,8 @@ class BillFormSheet extends StatefulWidget {
     required this.uid,
     required this.members,
     required this.plan,
+    this.data,
+    this.defaultNextMonthReservePercent = 0,
     this.bill,
     this.initialKind,
   });
@@ -560,6 +862,8 @@ class BillFormSheet extends StatefulWidget {
   final String uid;
   final List<FamilyMember> members;
   final MonthPlan plan;
+  final ShellData? data;
+  final int defaultNextMonthReservePercent;
   final Bill? bill;
   final BillFormKind? initialKind;
 
@@ -583,12 +887,113 @@ class _BillFormSheetState extends State<BillFormSheet> {
   late String _assignee;
   late bool _autoDeduct;
   late int _paidWeek;
+  late int _nextMonthReservePercent;
   late BillFormKind _billKind;
   late int _goalMonths;
+  late GoalDeadlineMode _goalDeadlineMode;
+  DateTime? _goalStartDate;
+  late DateTime _goalTargetDate;
   bool _saving = false;
   String? _error;
 
   bool get _isEditing => widget.bill != null;
+
+  DateTime _effectiveGoalStartBase() {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final chosen = _goalStartDate;
+    if (chosen != null && chosen.isAfter(today)) {
+      return DateTime(chosen.year, chosen.month, chosen.day);
+    }
+    return today;
+  }
+
+  GoalAnalysis? _buildGoalAnalysis() {
+    final data = widget.data;
+    if (data == null) return null;
+    final total = CurrencyUtils.parseToCents(_totalDebtController.text);
+    final saved =
+        CurrencyUtils.parseToCents(_downPaymentController.text) +
+        (widget.bill?.paidInstallmentsCents ?? 0);
+    return GoalPlanner.analyze(
+      targetAmountCents: total,
+      alreadySavedCents: saved,
+      mode: _goalDeadlineMode,
+      selectedMonths: _goalMonths,
+      startDate: _goalStartDate,
+      targetDate: _goalDeadlineMode == GoalDeadlineMode.byDate
+          ? _goalTargetDate
+          : null,
+      profile: data.profile,
+      family: data.family,
+      members: widget.members,
+      bills: data.bills,
+      boxes: data.boxes,
+      cards: data.cards,
+      monthlyOverrides: data.monthlyOverrides,
+      editingBillId: widget.bill?.id ?? '',
+      assigneeUid: _assignee,
+    );
+  }
+
+  Future<void> _pickGoalStartDate() async {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final initial = _goalStartDate != null && _goalStartDate!.isAfter(today)
+        ? _goalStartDate!
+        : DateTime(now.year, now.month + 1, 1);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: today,
+      lastDate: DateTime(now.year + 5, 12, 31),
+      helpText: 'Quando você quer começar a juntar?',
+      confirmText: 'Usar início',
+      cancelText: 'Cancelar',
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _goalStartDate = DateTime(picked.year, picked.month, picked.day);
+      if (_goalDeadlineMode == GoalDeadlineMode.byDate &&
+          _goalTargetDate.isAfter(_goalStartDate!)) {
+        _goalMonths =
+            GoalPlanner.monthsUntilDate(_goalStartDate!, _goalTargetDate);
+      } else if (_goalDeadlineMode == GoalDeadlineMode.byMonths) {
+        final base = DateTime(
+          _goalStartDate!.year,
+          _goalStartDate!.month + _goalMonths,
+          1,
+        );
+        final lastDay = DateTime(base.year, base.month + 1, 0).day;
+        _goalTargetDate = DateTime(
+          base.year,
+          base.month,
+          min(_goalStartDate!.day, lastDay),
+        );
+      }
+    });
+  }
+
+  Future<void> _pickGoalTargetDate() async {
+    final startBase = _effectiveGoalStartBase();
+    final minDate = DateTime(startBase.year, startBase.month, startBase.day + 1);
+    final initial = _goalTargetDate.isAfter(minDate) ? _goalTargetDate : minDate;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: minDate,
+      lastDate: DateTime(startBase.year + 10, 12, 31),
+      helpText: 'Quando você quer realizar esse objetivo?',
+      confirmText: 'Usar data',
+      cancelText: 'Cancelar',
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _goalDeadlineMode = GoalDeadlineMode.byDate;
+      _goalTargetDate = picked;
+      _goalMonths = GoalPlanner.monthsUntilDate(startBase, picked);
+    });
+  }
 
   /// Real monthly capacity available for a new goal (preserving min weekly free
   /// and never exceeding the remaining active weeks' actual positive surplus).
@@ -627,22 +1032,6 @@ class _BillFormSheetState extends State<BillFormSheet> {
       return min(monthlyMax, activeWeeksFree);
     }
     return monthlyMax;
-  }
-
-  int? _bestValidGoalMonths() {
-    for (var m = 1; m <= 10; m++) {
-      final monthly = _goalMonthlyFor(m);
-      if (monthly > 0 && monthly <= _safeMonthlyCapacityCents) {
-        return m;
-      }
-    }
-    for (var m = 1; m <= 10; m++) {
-      final monthly = _goalMonthlyFor(m);
-      if (monthly > 0 && monthly <= _maxMonthlyCapacityCents) {
-        return m;
-      }
-    }
-    return null;
   }
 
   int _goalRemainingCents() {
@@ -697,6 +1086,9 @@ class _BillFormSheetState extends State<BillFormSheet> {
     _assignee = bill?.assigneeUid ?? '';
     _autoDeduct = bill?.autoDeduct ?? false;
     _paidWeek = bill?.paidWeek ?? 0;
+    _nextMonthReservePercent =
+        (bill?.nextMonthReservePercent ?? widget.defaultNextMonthReservePercent)
+            .clamp(0, 100);
     if (bill?.isGoal ?? false) {
       _billKind = BillFormKind.goal;
     } else if (bill?.isInstallment ?? false) {
@@ -707,23 +1099,30 @@ class _BillFormSheetState extends State<BillFormSheet> {
       _billKind = widget.initialKind ?? BillFormKind.fixed;
     }
     _goalMonths =
-        (bill != null && bill.goalMonths >= 1 && bill.goalMonths <= 10)
+        (bill != null && bill.goalMonths >= 1 && bill.goalMonths <= 120)
             ? bill.goalMonths
             : 6;
+    final savedStartDate = bill?.parsedGoalStartDate;
+    final savedTargetDate = bill?.parsedGoalTargetDate;
+    final now = DateTime.now();
+    _goalStartDate = savedStartDate;
+    _goalDeadlineMode = savedTargetDate != null
+        ? GoalDeadlineMode.byDate
+        : GoalDeadlineMode.byMonths;
+    final startBase = savedStartDate ?? DateTime(now.year, now.month, now.day);
+    if (savedTargetDate != null) {
+      _goalTargetDate = savedTargetDate;
+      _goalMonths = GoalPlanner.monthsUntilDate(startBase, savedTargetDate);
+    } else {
+      final base = DateTime(startBase.year, startBase.month + _goalMonths, 1);
+      final lastDay = DateTime(base.year, base.month + 1, 0).day;
+      _goalTargetDate =
+          DateTime(base.year, base.month, min(startBase.day, lastDay));
+    }
 
     void refresh() {
       if (mounted) {
-        setState(() {
-          if (_billKind == BillFormKind.goal) {
-            final currentMonthly = _goalMonthlyFor(_goalMonths);
-            if (currentMonthly > _maxMonthlyCapacityCents) {
-              final best = _bestValidGoalMonths();
-              if (best != null) {
-                _goalMonths = best;
-              }
-            }
-          }
-        });
+        setState(() {});
       }
     }
 
@@ -766,18 +1165,42 @@ class _BillFormSheetState extends State<BillFormSheet> {
     }
 
     final isGoal = _billKind == BillFormKind.goal;
+    final goalAnalysis = isGoal ? _buildGoalAnalysis() : null;
+    if (isGoal && goalAnalysis != null && !goalAnalysis.isFeasible) {
+      setState(() {
+        _error = goalAnalysis.startAfterTarget
+            ? 'A data de início precisa ser anterior à data alvo do objetivo.'
+            : 'Esse prazo não cabe nas suas contas atuais. Escolha uma das opções ou datas sugeridas acima.';
+      });
+      return;
+    }
     final amountCents = isGoal
-        ? _goalMonthlyFor(_goalMonths)
+        ? (goalAnalysis != null
+            ? goalAnalysis.fullRequiredMonthlyCents
+            : _goalMonthlyFor(_goalMonths))
         : CurrencyUtils.parseToCents(_amountController.text);
-    if (isGoal && amountCents > _maxMonthlyCapacityCents) {
+    if (isGoal && goalAnalysis == null && amountCents > _maxMonthlyCapacityCents) {
       setState(() {
         _error =
             'Este prazo deixaria suas semanas negativas. Escolha um prazo maior ou ajuste o valor do objetivo.';
       });
       return;
     }
+    final savedGoalMonths = isGoal
+        ? (goalAnalysis?.targetMonths ?? _goalMonths)
+        : 0;
+    final savedGoalStartDate = (isGoal && _goalStartDate != null)
+        ? Bill.formatIsoDate(_goalStartDate!)
+        : '';
+    final savedGoalTargetDate =
+        (isGoal && _goalDeadlineMode == GoalDeadlineMode.byDate)
+            ? Bill.formatIsoDate(goalAnalysis?.targetDate ?? _goalTargetDate)
+            : '';
     final dueDay = isGoal
-        ? (widget.bill?.dueDay ?? 28)
+        ? (widget.bill?.dueDay ??
+            (_goalDeadlineMode == GoalDeadlineMode.byDate
+                ? _goalTargetDate.day
+                : 28))
         : int.parse(_dueDayController.text.trim());
     final invoiceOpenDay = isGoal
         ? 0
@@ -804,7 +1227,9 @@ class _BillFormSheetState extends State<BillFormSheet> {
               : 0,
           isInstallment: _billKind == BillFormKind.installment,
           isGoal: isGoal,
-          goalMonths: isGoal ? _goalMonths : 0,
+          goalMonths: savedGoalMonths,
+          goalStartDate: savedGoalStartDate,
+          goalTargetDate: savedGoalTargetDate,
           totalDebtCents: (_billKind == BillFormKind.installment || isGoal)
               ? CurrencyUtils.parseToCents(_totalDebtController.text)
               : 0,
@@ -813,6 +1238,9 @@ class _BillFormSheetState extends State<BillFormSheet> {
               : 0,
           paidInstallmentsCents: widget.bill?.paidInstallmentsCents ?? 0,
           paidMonths: widget.bill?.paidMonths ?? const <String>[],
+          monthlyAmounts: widget.bill?.monthlyAmounts ?? const <String, int>{},
+          nextMonthReservePercent: isGoal ? 0 : _nextMonthReservePercent,
+          replanVersion: widget.bill?.replanVersion ?? 0,
         ),
       );
       if (mounted) {
@@ -1220,11 +1648,72 @@ class _BillFormSheetState extends State<BillFormSheet> {
                 remainingCents: _goalRemainingCents(),
                 safeCapacityCents: _safeMonthlyCapacityCents,
                 maxCapacityCents: _maxMonthlyCapacityCents,
+                mode: _goalDeadlineMode,
+                startDate: _goalStartDate,
                 selectedMonths: _goalMonths,
+                targetDate: _goalTargetDate,
+                analysis: _buildGoalAnalysis(),
+                isShared: _assignee.isEmpty,
                 monthlyFor: _goalMonthlyFor,
+                onModeChanged: _saving
+                    ? null
+                    : (mode) => setState(() => _goalDeadlineMode = mode),
+                onStartDateChanged: _saving
+                    ? null
+                    : (date) => setState(() {
+                          _goalStartDate = date;
+                          final startBase = _effectiveGoalStartBase();
+                          if (_goalDeadlineMode == GoalDeadlineMode.byDate &&
+                              _goalTargetDate.isAfter(startBase)) {
+                            _goalMonths = GoalPlanner.monthsUntilDate(
+                              startBase,
+                              _goalTargetDate,
+                            );
+                          } else if (_goalDeadlineMode ==
+                              GoalDeadlineMode.byMonths) {
+                            final base = DateTime(
+                              startBase.year,
+                              startBase.month + _goalMonths,
+                              1,
+                            );
+                            final lastDay =
+                                DateTime(base.year, base.month + 1, 0).day;
+                            _goalTargetDate = DateTime(
+                              base.year,
+                              base.month,
+                              min(startBase.day, lastDay),
+                            );
+                          }
+                        }),
+                onPickStartDate: _saving ? null : _pickGoalStartDate,
+                onPickDate: _saving ? null : _pickGoalTargetDate,
                 onSelectMonths: _saving
                     ? null
-                    : (m) => setState(() => _goalMonths = m),
+                    : (m) => setState(() {
+                          final clamped =
+                              m.clamp(1, GoalPlanner.maxHorizonMonths);
+                          _goalDeadlineMode = GoalDeadlineMode.byMonths;
+                          _goalMonths = clamped;
+                          final startBase = _effectiveGoalStartBase();
+                          final base = DateTime(
+                            startBase.year,
+                            startBase.month + clamped,
+                            1,
+                          );
+                          final lastDay =
+                              DateTime(base.year, base.month + 1, 0).day;
+                          _goalTargetDate = DateTime(
+                            base.year,
+                            base.month,
+                            min(startBase.day, lastDay),
+                          );
+                        }),
+                onApplyAlternative: _saving
+                    ? null
+                    : (opt) => setState(() {
+                          _goalMonths = opt.months;
+                          _goalTargetDate = opt.targetDate;
+                        }),
               ),
             ],
             const SizedBox(height: 18),
@@ -1318,6 +1807,41 @@ class _BillFormSheetState extends State<BillFormSheet> {
                   ),
               ],
             ),
+            if (_billKind != BillFormKind.goal) ...[
+              const SizedBox(height: 18),
+              Text(
+                'Guardar para o próximo mês',
+                style: Theme.of(context)
+                    .textTheme
+                    .titleSmall
+                    ?.copyWith(fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                _nextMonthReservePercent == 0
+                    ? 'Desativado — pagar esta conta não adianta valores do mês seguinte.'
+                    : 'Adiantar $_nextMonthReservePercent% desta conta após o vencimento/pagamento.',
+                style: TextStyle(fontSize: 12.2, color: mutedOf(context)),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final pct in const <int>[0, 25, 50, 100])
+                    ChoiceChip(
+                      key: ValueKey('bill_reserve_pct_$pct'),
+                      label: Text(pct == 0 ? 'Não adiantar (0%)' : '$pct%'),
+                      selected: _nextMonthReservePercent == pct,
+                      onSelected: _saving
+                          ? null
+                          : (_) => setState(
+                                () => _nextMonthReservePercent = pct,
+                              ),
+                    ),
+                ],
+              ),
+            ],
             const SizedBox(height: 24),
             FilledButton(
               key: const ValueKey('save_bill_button'),
@@ -1362,30 +1886,59 @@ class _BillFormSheetState extends State<BillFormSheet> {
   }
 }
 
-class _GoalPlannerPreview extends StatelessWidget {
+class _GoalPlannerPreview extends StatefulWidget {
   const _GoalPlannerPreview({
     required this.remainingCents,
     required this.safeCapacityCents,
     required this.maxCapacityCents,
+    required this.mode,
+    required this.startDate,
     required this.selectedMonths,
+    required this.targetDate,
+    required this.analysis,
+    required this.isShared,
     required this.monthlyFor,
+    required this.onModeChanged,
+    required this.onStartDateChanged,
+    required this.onPickStartDate,
+    required this.onPickDate,
     required this.onSelectMonths,
+    required this.onApplyAlternative,
   });
 
   final int remainingCents;
   final int safeCapacityCents;
   final int maxCapacityCents;
+  final GoalDeadlineMode mode;
+  final DateTime? startDate;
   final int selectedMonths;
+  final DateTime targetDate;
+  final GoalAnalysis? analysis;
+  final bool isShared;
   final int Function(int months) monthlyFor;
+  final ValueChanged<GoalDeadlineMode>? onModeChanged;
+  final ValueChanged<DateTime?>? onStartDateChanged;
+  final VoidCallback? onPickStartDate;
+  final VoidCallback? onPickDate;
   final ValueChanged<int>? onSelectMonths;
+  final ValueChanged<GoalAlternativeOption>? onApplyAlternative;
+
+  @override
+  State<_GoalPlannerPreview> createState() => _GoalPlannerPreviewState();
+}
+
+class _GoalPlannerPreviewState extends State<_GoalPlannerPreview> {
+  bool _showAllMonths = false;
 
   @override
   Widget build(BuildContext context) {
     final accent = accentOf(context);
     final muted = mutedOf(context);
     final border = borderOf(context);
+    final positive = positiveColorOf(context);
+    final errorColor = Theme.of(context).colorScheme.error;
 
-    if (remainingCents <= 0) {
+    if (widget.remainingCents <= 0) {
       return Container(
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
@@ -1394,177 +1947,630 @@ class _GoalPlannerPreview extends StatelessWidget {
           border: Border.all(color: border),
         ),
         child: Text(
-          'Informe o valor da compra para ver planos reais de 1 a 10 meses com base na sua renda.',
+          'Informe o valor da compra para simular por quantidade de meses ou por uma data específica (ex.: casamento em 14/12/2027).',
           style: TextStyle(fontSize: 12.6, color: muted),
         ),
       );
     }
 
+    final analysis = widget.analysis;
+    final status = analysis?.status ??
+        (() {
+          final monthly = widget.monthlyFor(widget.selectedMonths);
+          if (widget.safeCapacityCents > 0 &&
+              monthly <= widget.safeCapacityCents) {
+            return GoalFeasibilityStatus.comfortable;
+          }
+          if (widget.maxCapacityCents > 0 &&
+              monthly <= widget.maxCapacityCents) {
+            return GoalFeasibilityStatus.tight;
+          }
+          return GoalFeasibilityStatus.unfeasible;
+        })();
+
+    final Color statusColor = switch (status) {
+      GoalFeasibilityStatus.comfortable => positive,
+      GoalFeasibilityStatus.tight => kWarnColor,
+      GoalFeasibilityStatus.unfeasible => errorColor,
+    };
+    final IconData statusIcon = switch (status) {
+      GoalFeasibilityStatus.comfortable => Icons.check_circle_rounded,
+      GoalFeasibilityStatus.tight => Icons.warning_amber_rounded,
+      GoalFeasibilityStatus.unfeasible => Icons.event_busy_rounded,
+    };
+    final String statusTitle = switch (status) {
+      GoalFeasibilityStatus.comfortable => 'Dá para realizar no prazo!',
+      GoalFeasibilityStatus.tight => 'É possível, mas aperta sua folga',
+      GoalFeasibilityStatus.unfeasible => (analysis?.startAfterTarget ?? false)
+          ? 'Início precisa ser antes da data alvo'
+          : 'Não cabe nesse prazo com suas contas',
+    };
+
+    final now = DateTime.now();
+    final nextMonthStart = DateTime(now.year, now.month + 1, 1);
+    final isStartNow = widget.startDate == null;
+    final isStartNextMonth = widget.startDate != null &&
+        widget.startDate!.year == nextMonthStart.year &&
+        widget.startDate!.month == nextMonthStart.month &&
+        widget.startDate!.day == 1;
+    final isCustomStart = !isStartNow && !isStartNextMonth;
+
+    final displayMonthly =
+        analysis?.requiredMonthlyCents ?? widget.monthlyFor(widget.selectedMonths);
+    final displayFullMonthly =
+        analysis?.fullRequiredMonthlyCents ?? widget.monthlyFor(widget.selectedMonths);
+    final displayWeekly = analysis?.requiredWeeklyCents ??
+        ((displayMonthly + 3) ~/ 4);
+    final displayMonths = analysis?.targetMonths ?? widget.selectedMonths;
+    final displayTargetDate = analysis?.targetDate ?? widget.targetDate;
+    final weeksRemaining = analysis?.weeksRemaining ?? (displayMonths * 4);
+    final schedule = analysis?.monthlySchedule ?? const <GoalMonthAllocation>[];
+    final visibleSchedule =
+        _showAllMonths || schedule.length <= 6
+            ? schedule
+            : schedule.take(6).toList(growable: false);
+    final alternatives =
+        analysis?.alternatives ?? const <GoalAlternativeOption>[];
+    final estimatedVars =
+        analysis?.estimatedVariableBillNames ?? const <String>[];
+
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            color: accent.withValues(alpha: 0.08),
-            borderRadius: BorderRadius.circular(14),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Realidade da sua renda hoje',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w800,
-                  color: accent,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                safeCapacityCents > 0
-                    ? 'Folga confortável: até ${CurrencyUtils.formatCents(safeCapacityCents)}/mês (máx. ${CurrencyUtils.formatCents(maxCapacityCents)}/mês).'
-                    : (maxCapacityCents > 0
-                        ? 'Folga apertada: até ${CurrencyUtils.formatCents(maxCapacityCents)}/mês sem sobra acima do mínimo semanal.'
-                        : 'Sua renda atual está totalmente comprometida no mês.'),
-                style: TextStyle(fontSize: 12.2, color: muted),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
+        // 0. When to start saving
         Text(
-          'Escolha em quantos meses juntar (1 a 10)',
+          'Quando começar a juntar?',
           style: Theme.of(context)
               .textTheme
               .titleSmall
               ?.copyWith(fontWeight: FontWeight.w800),
         ),
         const SizedBox(height: 8),
-        Column(
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
           children: [
-            for (var m = 1; m <= 10; m++) ...[
-              _GoalPlanOptionTile(
-                months: m,
-                monthlyCents: monthlyFor(m),
-                safeCapacityCents: safeCapacityCents,
-                maxCapacityCents: maxCapacityCents,
-                selected: selectedMonths == m,
-                onTap: onSelectMonths == null ? null : () => onSelectMonths!(m),
+            ChoiceChip(
+              key: const ValueKey('goal_start_now'),
+              avatar: const Icon(Icons.play_arrow_rounded, size: 16),
+              label: const Text('Agora'),
+              selected: isStartNow,
+              onSelected: widget.onStartDateChanged == null
+                  ? null
+                  : (_) => widget.onStartDateChanged!(null),
+            ),
+            ChoiceChip(
+              key: const ValueKey('goal_start_next_month'),
+              avatar: const Icon(Icons.skip_next_rounded, size: 16),
+              label: Text(
+                'Próximo mês (${GoalPlanner.formatDateBr(nextMonthStart).substring(0, 5)})',
               ),
-              if (m < 10) const SizedBox(height: 6),
-            ],
+              selected: isStartNextMonth,
+              onSelected: widget.onStartDateChanged == null
+                  ? null
+                  : (_) => widget.onStartDateChanged!(nextMonthStart),
+            ),
+            ChoiceChip(
+              key: const ValueKey('goal_start_custom'),
+              avatar: const Icon(Icons.calendar_today_rounded, size: 15),
+              label: Text(
+                isCustomStart
+                    ? GoalPlanner.formatDateBr(widget.startDate!)
+                    : 'Escolher data',
+              ),
+              selected: isCustomStart,
+              onSelected: widget.onPickStartDate == null
+                  ? null
+                  : (_) => widget.onPickStartDate!(),
+            ),
           ],
         ),
+        const SizedBox(height: 14),
+
+        // 1. Deadline mode selector: By months | By target date
+        Container(
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: border),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: _GoalModePill(
+                  key: const ValueKey('goal_mode_months'),
+                  label: 'Por meses',
+                  icon: Icons.timelapse_rounded,
+                  selected: widget.mode == GoalDeadlineMode.byMonths,
+                  onTap: widget.onModeChanged == null
+                      ? null
+                      : () => widget.onModeChanged!(GoalDeadlineMode.byMonths),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Expanded(
+                child: _GoalModePill(
+                  key: const ValueKey('goal_mode_date'),
+                  label: 'Por data alvo',
+                  icon: Icons.calendar_month_rounded,
+                  selected: widget.mode == GoalDeadlineMode.byDate,
+                  onTap: widget.onModeChanged == null
+                      ? null
+                      : () => widget.onModeChanged!(GoalDeadlineMode.byDate),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // 2. Mode input
+        if (widget.mode == GoalDeadlineMode.byMonths) ...[
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final m in const [3, 6, 10, 12, 18, 24, 36])
+                ChoiceChip(
+                  key: ValueKey('goal_months_chip_$m'),
+                  label: Text('$m meses'),
+                  selected: widget.selectedMonths == m,
+                  onSelected: widget.onSelectMonths == null
+                      ? null
+                      : (_) => widget.onSelectMonths!(m),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.surface,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: border),
+            ),
+            child: Row(
+              children: [
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  onPressed: widget.onSelectMonths == null ||
+                          widget.selectedMonths <= 1
+                      ? null
+                      : () => widget.onSelectMonths!(widget.selectedMonths - 1),
+                  icon: const Icon(Icons.remove_circle_outline_rounded),
+                ),
+                Expanded(
+                  child: Column(
+                    children: [
+                      Text(
+                        '${widget.selectedMonths} ${widget.selectedMonths == 1 ? 'mês' : 'meses'}',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 14.5,
+                        ),
+                      ),
+                      Text(
+                        'Meta estimada: ${GoalPlanner.formatDateBr(displayTargetDate)}',
+                        style: TextStyle(fontSize: 11.4, color: muted),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  onPressed: widget.onSelectMonths == null ||
+                          widget.selectedMonths >= GoalPlanner.maxHorizonMonths
+                      ? null
+                      : () => widget.onSelectMonths!(widget.selectedMonths + 1),
+                  icon: const Icon(Icons.add_circle_outline_rounded),
+                ),
+              ],
+            ),
+          ),
+        ] else ...[
+          InkWell(
+            key: const ValueKey('goal_pick_date_button'),
+            onTap: widget.onPickDate,
+            borderRadius: BorderRadius.circular(14),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.surface,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: accent.withValues(alpha: 0.45)),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.event_rounded, color: accent, size: 22),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          GoalPlanner.formatDateBr(widget.targetDate),
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                        Text(
+                          '$displayMonths ${displayMonths == 1 ? 'mês' : 'meses'} • ~$weeksRemaining semanas até lá',
+                          style: TextStyle(fontSize: 12, color: muted),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Text(
+                    'Alterar',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w800,
+                      color: accent,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+
+        // 3. Historical-average notice for unconfirmed variable bills
+        if (estimatedVars.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: accent.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.analytics_outlined, size: 16, color: accent),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Usando a média dos últimos meses para contas ainda não confirmadas: ${estimatedVars.join(', ')}.',
+                    style: TextStyle(fontSize: 11.8, color: muted),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+
+        const SizedBox(height: 12),
+
+        // 4. Feasibility Verdict Card
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: statusColor.withValues(alpha: 0.10),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: statusColor.withValues(alpha: 0.38)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(statusIcon, size: 20, color: statusColor),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      statusTitle,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                        color: statusColor,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (status != GoalFeasibilityStatus.unfeasible) ...[
+                Text(
+                  'Separe ${CurrencyUtils.formatCents(displayMonthly)}/mês (~${CurrencyUtils.formatCents(displayWeekly)}/semana)',
+                  style: const TextStyle(
+                    fontSize: 13.8,
+                    fontWeight: FontWeight.w800,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+                if (widget.isShared && displayFullMonthly > displayMonthly) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    'Total da família: ${CurrencyUtils.formatCents(displayFullMonthly)}/mês (sua parte: ${CurrencyUtils.formatCents(displayMonthly)}/mês)',
+                    style: TextStyle(fontSize: 12, color: muted),
+                  ),
+                ],
+                if (analysis != null) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    status == GoalFeasibilityStatus.comfortable
+                        ? 'Sobra média confortável estimada: ${CurrencyUtils.formatCents(analysis.avgComfortableCapacityCents)}/mês.'
+                        : 'Usa parte da sua folga mínima (capacidade máx. média: ${CurrencyUtils.formatCents(analysis.avgMaxCapacityCents)}/mês).',
+                    style: TextStyle(fontSize: 12, color: muted),
+                  ),
+                ],
+              ] else if (analysis?.startAfterTarget ?? false) ...[
+                Text(
+                  'Escolha uma data alvo depois de ${GoalPlanner.formatDateBr(analysis!.startDate)} ou antecipe o início da economia.',
+                  style: const TextStyle(
+                    fontSize: 12.8,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ] else ...[
+                Text(
+                  'Você precisaria de ${CurrencyUtils.formatCents(displayMonthly)}/mês, mas a previsão até ${GoalPlanner.formatDateBr(displayTargetDate)} permite juntar até ${CurrencyUtils.formatCents(analysis?.maxAchievableInDeadlineCents ?? 0)}.',
+                  style: const TextStyle(
+                    fontSize: 12.8,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                if ((analysis?.monthlyShortfallCents ?? 0) > 0) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'Faltam cerca de ${CurrencyUtils.formatCents(analysis!.monthlyShortfallCents)}/mês para fechar nesse prazo.',
+                    style: TextStyle(fontSize: 12, color: statusColor),
+                  ),
+                ],
+              ],
+            ],
+          ),
+        ),
+
+        // 5. Separation schedule when feasible
+        if (status != GoalFeasibilityStatus.unfeasible &&
+            schedule.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.surface,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: border),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Plano de separação (${schedule.length} ${schedule.length == 1 ? 'mês' : 'meses'})',
+                  style: const TextStyle(
+                    fontSize: 12.6,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                for (final row in visibleSchedule)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 3),
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: 60,
+                          child: Text(
+                            row.shortLabel,
+                            style: TextStyle(
+                              fontSize: 12.2,
+                              fontWeight: FontWeight.w700,
+                              color: muted,
+                            ),
+                          ),
+                        ),
+                        Expanded(
+                          child: Text(
+                            CurrencyUtils.formatCents(row.plannedCents),
+                            style: TextStyle(
+                              fontSize: 12.8,
+                              fontWeight: FontWeight.w800,
+                              color: row.isTight ? kWarnColor : null,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ),
+                        Text(
+                          'Acum. ${CurrencyUtils.formatCents(row.cumulativeSavedCents)}',
+                          style: TextStyle(
+                            fontSize: 11.6,
+                            color: muted,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (schedule.length > 6)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton(
+                      onPressed: () =>
+                          setState(() => _showAllMonths = !_showAllMonths),
+                      child: Text(
+                        _showAllMonths
+                            ? 'Mostrar menos'
+                            : 'Ver todos os ${schedule.length} meses',
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+
+        // 6. Alternative feasible options & dates
+        if (alternatives.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Text(
+            status == GoalFeasibilityStatus.unfeasible
+                ? 'Outras opções e datas viáveis'
+                : 'Opções mais tranquilas',
+            style: Theme.of(context)
+                .textTheme
+                .titleSmall
+                ?.copyWith(fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 8),
+          for (var i = 0; i < alternatives.length; i++) ...[
+            _GoalAlternativeTile(
+              option: alternatives[i],
+              onTap: widget.onApplyAlternative == null
+                  ? null
+                  : () => widget.onApplyAlternative!(alternatives[i]),
+            ),
+            if (i < alternatives.length - 1) const SizedBox(height: 6),
+          ],
+        ] else if (status == GoalFeasibilityStatus.unfeasible &&
+            !(analysis?.startAfterTarget ?? false)) ...[
+          const SizedBox(height: 10),
+          Text(
+            'Com a sobra atual, mesmo em 60 meses não foi possível cobrir esse valor. Tente reduzir o valor da compra, informar uma entrada maior ou revisar suas contas/caixinhas.',
+            style: TextStyle(fontSize: 12.2, color: muted),
+          ),
+        ],
       ],
     );
   }
 }
 
-class _GoalPlanOptionTile extends StatelessWidget {
-  const _GoalPlanOptionTile({
-    required this.months,
-    required this.monthlyCents,
-    required this.safeCapacityCents,
-    required this.maxCapacityCents,
+class _GoalModePill extends StatelessWidget {
+  const _GoalModePill({
+    super.key,
+    required this.label,
+    required this.icon,
     required this.selected,
     required this.onTap,
   });
 
-  final int months;
-  final int monthlyCents;
-  final int safeCapacityCents;
-  final int maxCapacityCents;
+  final String label;
+  final IconData icon;
   final bool selected;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final accent = accentOf(context);
-    final border = borderOf(context);
-    final isComfortable =
-        safeCapacityCents > 0 && monthlyCents <= safeCapacityCents;
-    final isTight = !isComfortable &&
-        maxCapacityCents > 0 &&
-        monthlyCents <= maxCapacityCents;
-    final isAvailable = isComfortable || isTight;
-
-    final statusLabel = isComfortable
-        ? 'Confortável'
-        : (isTight ? 'Apertado' : 'Indisponível (semana negativa)');
-    final statusColor = isComfortable
-        ? const Color(0xFF15803D)
-        : (isTight
-            ? const Color(0xFFB45309)
-            : Theme.of(context).colorScheme.error);
-
-    return Opacity(
-      opacity: isAvailable ? 1.0 : 0.48,
-      child: InkWell(
-        key: ValueKey('goal_plan_${months}m'),
-        onTap: isAvailable ? onTap : null,
-        borderRadius: BorderRadius.circular(14),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-          decoration: BoxDecoration(
-            color: selected && isAvailable
-                ? accent.withValues(alpha: 0.10)
-                : Theme.of(context).colorScheme.surface,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: selected && isAvailable ? accent : border,
-              width: selected && isAvailable ? 1.6 : 1,
+    final muted = mutedOf(context);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(11),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 8),
+        decoration: BoxDecoration(
+          color: selected ? accent : Colors.transparent,
+          borderRadius: BorderRadius.circular(11),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              icon,
+              size: 16,
+              color: selected ? Colors.white : muted,
             ),
-          ),
-          child: Row(
-            children: [
-              Icon(
-                !isAvailable
-                    ? Icons.block_rounded
-                    : (selected
-                        ? Icons.radio_button_checked_rounded
-                        : Icons.radio_button_off_rounded),
-                size: 19,
-                color: !isAvailable
-                    ? Theme.of(context).colorScheme.error
-                    : (selected ? accent : mutedOf(context)),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  months == 1 ? 'Em 1 mês' : 'Em $months meses',
-                  style: TextStyle(
-                    fontWeight: selected && isAvailable
-                        ? FontWeight.w800
-                        : FontWeight.w600,
-                    fontSize: 13.8,
-                  ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.6,
+                  fontWeight: FontWeight.w800,
+                  color: selected ? Colors.white : muted,
                 ),
               ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _GoalAlternativeTile extends StatelessWidget {
+  const _GoalAlternativeTile({
+    required this.option,
+    required this.onTap,
+  });
+
+  final GoalAlternativeOption option;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final positive = positiveColorOf(context);
+    final border = borderOf(context);
+    final muted = mutedOf(context);
+    final isComfortable = option.status == GoalFeasibilityStatus.comfortable;
+    final badgeColor = isComfortable ? positive : kWarnColor;
+
+    return InkWell(
+      key: ValueKey('goal_alt_${option.months}m'),
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        decoration: BoxDecoration(
+          color: Theme.of(context).colorScheme.surface,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: border),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              Icons.event_available_rounded,
+              size: 19,
+              color: badgeColor,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '${CurrencyUtils.formatCents(monthlyCents)}/mês',
+                    option.label,
                     style: const TextStyle(
                       fontWeight: FontWeight.w800,
-                      fontSize: 13.8,
-                      fontFeatures: [FontFeature.tabularFigures()],
+                      fontSize: 13.4,
                     ),
                   ),
                   Text(
-                    statusLabel,
-                    style: TextStyle(
-                      fontSize: 11.2,
-                      fontWeight: FontWeight.w700,
-                      color: statusColor,
-                    ),
+                    option.reason,
+                    style: TextStyle(fontSize: 11.4, color: muted),
                   ),
                 ],
               ),
-            ],
-          ),
+            ),
+            const SizedBox(width: 8),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  '${CurrencyUtils.formatCents(option.monthlyCents)}/mês',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 13.2,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+                Text(
+                  isComfortable ? 'Confortável' : 'Apertado',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: badgeColor,
+                  ),
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );

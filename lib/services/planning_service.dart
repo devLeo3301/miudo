@@ -5,6 +5,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 
 import '../models/plan_deposit.dart';
 import '../models/bill.dart';
+import '../models/box_expense.dart';
 import '../models/credit_card.dart';
 import '../models/family.dart';
 import '../models/family_activity.dart';
@@ -20,6 +21,8 @@ abstract class PlanningRepository {
   Stream<List<CreditCard>> watchCards(String familyId);
   Stream<List<IncomeEntry>> watchIncomes(String familyId);
   Stream<List<FamilyActivity>> watchActivities(String familyId);
+  Stream<List<BoxExpense>> watchBoxExpenses(String familyId) =>
+      const Stream<List<BoxExpense>>.empty();
   Stream<Map<String, MonthlyOverride>> watchMonthlyOverrides(String familyId);
 
   /// Saves confirmed fixed/variable bill amounts for [monthKey] (`YYYY-MM`)
@@ -87,12 +90,15 @@ abstract class PlanningRepository {
   /// Marks [bill] as paid or unpaid for [monthKey] (`YYYY-MM`).
   /// When marking as paid and [deductFromBox] is true, subtracts the bill
   /// amount from its linked caixinha balance (clamped to 0).
+  /// When [replan] is true (e.g. paid early from the Contas tab), bumps
+  /// `replanVersion` on the bill so the current and following weeks are reorganized.
   Future<void> setBillPaid({
     required String familyId,
     required Bill bill,
     required String monthKey,
     required bool paid,
     bool deductFromBox = true,
+    bool replan = false,
   });
 
   /// Creates the box when [SavingBox.id] is empty, otherwise updates it.
@@ -449,6 +455,7 @@ class PlanningService implements PlanningRepository {
     required String monthKey,
     required bool paid,
     bool deductFromBox = true,
+    bool replan = false,
   }) async {
     try {
       final changed = await _db.runTransaction<bool>((tx) async {
@@ -477,6 +484,7 @@ class PlanningService implements PlanningRepository {
               0,
               live.paidInstallmentsCents + (paid ? amount : -amount),
             ),
+          if (replan) 'replanVersion': live.replanVersion + 1,
           'updatedAt': FieldValue.serverTimestamp(),
         });
         if (boxSnap != null && boxSnap.exists) {
@@ -836,6 +844,21 @@ class PlanningService implements PlanningRepository {
             for (final doc in snap.docs)
               doc.id: MonthlyOverride.fromFirestore(doc),
           },
+        );
+  }
+
+  @override
+  Stream<List<BoxExpense>> watchBoxExpenses(String familyId) {
+    return _db
+        .collection('families')
+        .doc(familyId)
+        .collection('box_expenses')
+        .orderBy('createdAt', descending: true)
+        .snapshots()
+        .map(
+          (snap) => snap.docs
+              .map(BoxExpense.fromFirestore)
+              .toList(growable: false),
         );
   }
 

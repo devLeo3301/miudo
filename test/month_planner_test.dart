@@ -589,4 +589,819 @@ void main() {
     expect(CurrencyUtils.ratioOf(50, 0), 0.0);
     expect(FamilyMember.initialsOfName('Ana Maria Souza'), 'AS');
   });
+
+  test('Internet vencendo dia 01/01 (paga em Dez, pendente em Jan) aparece na Semana 4/5 e em Jan', () {
+    // Renda apertada vs minWeekly (R$ 500 renda / R$ 500 mínimo -> folga zero)
+    final ana = _profile('u1', frequency: IncomeFrequency.weekly, income: 50000);
+    final family = _family(minWeekly: 50000);
+    const bills = [
+      Bill(
+        id: 'internet_jan',
+        name: 'Internet',
+        category: BillCategory.internet,
+        amountCents: 12000,
+        dueDay: 1,
+        assigneeUid: 'u1',
+        paidMonths: ['2026-12'],
+      ),
+    ];
+
+    // Dezembro/2026 visto em 26/12/2026 (Semana 4: 21/12–27/12; Semana 5: 28/12–03/01)
+    final dec = MonthPlanner.build(
+      profile: ana,
+      family: family,
+      members: [_member(ana)],
+      bills: bills,
+      boxes: const [],
+      referenceDate: DateTime(2026, 12, 26),
+      targetYear: 2026,
+      targetMonth: 12,
+    );
+
+    // 1. Semana 4 pede a separação da Internet para não esquecer 01/01.
+    final decW4Internet = dec.weeks[3].separations
+        .where((s) => s.billId == 'internet_jan' && s.isNextMonthReserve)
+        .fold<int>(0, (sum, s) => sum + s.amountCents);
+    expect(decW4Internet, 12000);
+
+    // 2. Semana 5 continua sem reservar depois do vencimento (03/01 > 01/01).
+    expect(dec.weeks[4].nextMonthReserveCents, 0);
+
+    // 3. Semana 4 exibe a Internet de Janeiro para pagar ANTES do vencimento (01/01)!
+    expect(
+      dec.weeks[3].billsDue.any(
+        (b) => b.bill.id == 'internet_jan' && !b.isPaidThisMonth,
+      ),
+      isTrue,
+    );
+
+    // 4. Janeiro/2027 com a conta ainda pendente também mantém a separação na Semana 1.
+    final jan = MonthPlanner.build(
+      profile: ana,
+      family: family,
+      members: [_member(ana)],
+      bills: bills,
+      boxes: const [],
+      referenceDate: DateTime(2027, 1, 2),
+      targetYear: 2027,
+      targetMonth: 1,
+    );
+    final janW1Internet = jan.weeks.first.separations
+        .where((s) => s.billId == 'internet_jan' && !s.isNextMonthReserve)
+        .fold<int>(0, (sum, s) => sum + s.amountCents);
+    expect(janW1Internet, 12000);
+  });
+
+  test('Cartão com assinatura R\$ 86,99 e compra à vista: reserva do próx. mês guarda só a assinatura', () {
+    final leo = _profile('leo', frequency: IncomeFrequency.weekly, income: 60000);
+    const card = CreditCard(
+      id: 'card_leo',
+      name: 'Leonardo',
+      closingDay: 8,
+      dueDay: 15,
+      currentInvoiceCents: 0,
+      subscriptions: [
+        CardSubscription(name: 'Assinaturas', amountCents: 8699, billingDay: 5),
+      ],
+      purchases: [
+        CardPurchase(
+          name: 'Compra à vista no crédito',
+          totalAmountCents: 31763,
+          installments: 1,
+          purchaseDay: 2,
+        ),
+      ],
+      assigneeUid: 'leo',
+    );
+
+    expect(card.recurringNextMonthCents, 8699);
+
+    final jan = MonthPlanner.build(
+      profile: leo,
+      family: _family(minWeekly: 10000),
+      members: [_member(leo)],
+      bills: const [],
+      boxes: const [],
+      cards: const [card],
+      referenceDate: DateTime(2027, 1, 5),
+      targetYear: 2027,
+      targetMonth: 1,
+    );
+
+    // Pagar em janeiro: fatura cheia R$ 404,62 (86,99 + 317,63)
+    final janCard = jan.bills.firstWhere((b) => b.bill.id == card.linkedBoxId);
+    expect(janCard.shareCents, 40462);
+
+    // Reserva para fevereiro (Próx. mês): apenas a assinatura R$ 86,99 (arredondada em reais inteiros = R$ 87)!
+    final nextReserve = jan.weeks
+        .expand((w) => w.separations)
+        .where((s) => s.billId == card.linkedBoxId && s.isNextMonthReserve)
+        .fold<int>(0, (sum, s) => sum + s.amountCents);
+    expect(nextReserve, lessThanOrEqualTo(8700));
+    expect(nextReserve, greaterThan(0));
+
+    // Projeção de fevereiro: também só cobra os R$ 86,99 da assinatura!
+    final feb = MonthPlanner.build(
+      profile: leo,
+      family: _family(minWeekly: 10000),
+      members: [_member(leo)],
+      bills: const [],
+      boxes: const [],
+      cards: const [card],
+      referenceDate: DateTime(2027, 1, 5),
+      targetYear: 2027,
+      targetMonth: 2,
+    );
+    final febCard = feb.bills.firstWhere((b) => b.bill.id == card.linkedBoxId);
+    expect(febCard.shareCents, 8699);
+  });
+
+  test('Reserva do próximo mês por conta sobrescreve o padrão da família', () {
+    final ana = _profile(
+      'ana',
+      frequency: IncomeFrequency.weekly,
+      income: 100000,
+    );
+    final family = _family(minWeekly: 0, nextMonthReservePercent: 100);
+    final bills = [
+      const Bill(
+        id: 'sem_reserva',
+        name: 'Água',
+        category: BillCategory.water,
+        amountCents: 10000,
+        dueDay: 10,
+        assigneeUid: 'ana',
+        nextMonthReservePercent: 0,
+      ),
+      const Bill(
+        id: 'meia_reserva',
+        name: 'Luz',
+        category: BillCategory.electricity,
+        amountCents: 20000,
+        dueDay: 10,
+        assigneeUid: 'ana',
+        nextMonthReservePercent: 50,
+      ),
+    ];
+
+    final plan = MonthPlanner.build(
+      profile: ana,
+      family: family,
+      members: [_member(ana)],
+      bills: bills,
+      boxes: const [],
+      referenceDate: DateTime(2027, 1, 5),
+      targetYear: 2027,
+      targetMonth: 1,
+    );
+
+    final waterReserve = plan.weeks
+        .expand((w) => w.separations)
+        .where((s) => s.billId == 'sem_reserva' && s.isNextMonthReserve)
+        .fold<int>(0, (sum, s) => sum + s.amountCents);
+    final powerReserve = plan.weeks
+        .expand((w) => w.separations)
+        .where((s) => s.billId == 'meia_reserva' && s.isNextMonthReserve)
+        .fold<int>(0, (sum, s) => sum + s.amountCents);
+
+    expect(waterReserve, 0);
+    expect(powerReserve, 10000);
+  });
+
+  test('revisionFor ignora pagamento pelo Plano, mas invalida ao editar conta ou pagar por Contas', () {
+    final ana = _profile(
+      'ana',
+      frequency: IncomeFrequency.weekly,
+      income: 100000,
+    );
+    final family = _family();
+    const baseBill = Bill(
+      id: 'b1',
+      name: 'Internet',
+      category: BillCategory.internet,
+      amountCents: 10000,
+      dueDay: 10,
+      assigneeUid: 'ana',
+      nextMonthReservePercent: 100,
+    );
+
+    final rBase = PlanSnapshotService.revisionFor(
+      family: family,
+      cards: const [],
+      members: [_member(ana)],
+      bills: const [baseBill],
+    );
+
+    // Pagar pelo Plano (altera apenas paidMonths/paidInstallmentsCents) NÃO invalida.
+    final rPaidInPlan = PlanSnapshotService.revisionFor(
+      family: family,
+      cards: const [],
+      members: [_member(ana)],
+      bills: [
+        baseBill.copyWith(
+          paidMonths: const ['2027-01'],
+          paidInstallmentsCents: 10000,
+        ),
+      ],
+    );
+    expect(rPaidInPlan, rBase);
+
+    // Alterar configuração da conta (ex.: valor ou %) INVALIDA.
+    final rEdited = PlanSnapshotService.revisionFor(
+      family: family,
+      cards: const [],
+      members: [_member(ana)],
+      bills: [baseBill.copyWith(nextMonthReservePercent: 50)],
+    );
+    expect(rEdited, isNot(rBase));
+
+    // Pagar antecipado pela aba Contas (incrementa replanVersion) INVALIDA.
+    final rPaidEarly = PlanSnapshotService.revisionFor(
+      family: family,
+      cards: const [],
+      members: [_member(ana)],
+      bills: [
+        baseBill.copyWith(
+          paidMonths: const ['2027-01'],
+          replanVersion: 1,
+        ),
+      ],
+    );
+    expect(rPaidEarly, isNot(rBase));
+  });
+
+  test('BillBoxAllocation: saldo de Dezembro só conta em Janeiro se Dezembro estiver pago', () {
+    final decRef = DateTime(2026, 12, 28);
+
+    // Internet (R$ 81,99): Dezembro PAGO -> em Dez já é próx. mês; em Jan conta R$ 81,99.
+    final internetDec = BillBoxAllocation.compute(
+      rawBoxBalanceCents: 8199,
+      isPaidThisMonth: true,
+      isPreviousMonthPaid: true,
+      year: 2026,
+      month: 12,
+      referenceDate: decRef,
+    );
+    expect(internetDec.countedForMonthCents, 0);
+    expect(internetDec.reservedForNextMonthCents, 8199);
+
+    final internetJan = BillBoxAllocation.compute(
+      rawBoxBalanceCents: 8199,
+      isPaidThisMonth: false,
+      isPreviousMonthPaid: true,
+      year: 2027,
+      month: 1,
+      referenceDate: decRef,
+    );
+    expect(internetJan.isWaitingPreviousPayment, isFalse);
+    expect(internetJan.countedForMonthCents, 8199);
+    expect(internetJan.heldForPreviousMonthCents, 0);
+
+    // Luz (R$ 34,00): Dezembro NÃO pago -> em Dez é deste mês; em Jan conta R$ 0 (preso em Dez).
+    final lightDec = BillBoxAllocation.compute(
+      rawBoxBalanceCents: 3400,
+      isPaidThisMonth: false,
+      isPreviousMonthPaid: true,
+      year: 2026,
+      month: 12,
+      referenceDate: decRef,
+    );
+    expect(lightDec.countedForMonthCents, 3400);
+    expect(lightDec.reservedForNextMonthCents, 0);
+
+    final lightJan = BillBoxAllocation.compute(
+      rawBoxBalanceCents: 3400,
+      isPaidThisMonth: false,
+      isPreviousMonthPaid: false,
+      year: 2027,
+      month: 1,
+      referenceDate: decRef,
+    );
+    expect(lightJan.isWaitingPreviousPayment, isTrue);
+    expect(lightJan.countedForMonthCents, 0);
+    expect(lightJan.heldForPreviousMonthCents, 3400);
+  });
+
+  test('Conta compartilhada 50/50: caixinha e reserva aparecem em valor completo da família', () {
+    final leo = _profile('leo', frequency: IncomeFrequency.weekly, income: 60000);
+    final ana = _profile('ana', frequency: IncomeFrequency.weekly, income: 60000);
+    final family = _family(minWeekly: 0, nextMonthReservePercent: 100);
+    const bills = [
+      Bill(
+        id: 'net',
+        name: 'Internet',
+        category: BillCategory.internet,
+        amountCents: 10000, // R$ 100,00 total (R$ 50,00 cada)
+        dueDay: 10,
+        paidMonths: ['2026-12'],
+        nextMonthReservePercent: 100,
+      ),
+    ];
+    const boxes = [
+      SavingBox(
+        id: 'bill_net',
+        name: 'Internet',
+        icon: BoxIconKind.savings,
+        allocationCents: 10000,
+        period: IncomeFrequency.monthly,
+        balanceCents: 8199, // R$ 81,99 na caixinha COMPLETA da família
+        billId: 'net',
+      ),
+    ];
+
+    final leoPlan = MonthPlanner.build(
+      profile: leo,
+      family: family,
+      members: [_member(leo), _member(ana)],
+      bills: bills,
+      boxes: boxes,
+      referenceDate: DateTime(2026, 12, 15),
+      targetYear: 2026,
+      targetMonth: 12,
+    );
+
+    final netPlanned = leoPlan.bills.single;
+    // Separação individual continua 50/50 (R$ 50,00).
+    expect(netPlanned.shareCents, 5000);
+    // Caixinha exibida é SEMPRE 100% (R$ 81,99), nunca R$ 41,00.
+    expect(netPlanned.effectiveFullBoxBalanceCents, 8199);
+
+    final nextSeps = leoPlan.weeks
+        .expand((w) => w.separations)
+        .where((s) => s.billId == 'net' && s.isNextMonthReserve)
+        .toList();
+    expect(nextSeps, isNotEmpty);
+    expect(nextSeps.first.currentBoxBalanceCents, 8199);
+    expect(nextSeps.last.expectedBoxBalanceCents, 10000);
+
+    // Snapshot decode também preserva o valor completo real da caixinha!
+    final encoded = PlanSnapshotService.buildPlansInMemory(
+      family: family,
+      members: [_member(leo), _member(ana)],
+      bills: bills,
+      boxes: boxes,
+      cards: const [],
+      year: 2026,
+      month: 12,
+      referenceDate: DateTime(2026, 12, 15),
+    );
+    final decoded = PlanSnapshotService.decodePlan(
+      raw: Map<String, dynamic>.from(encoded['leo'] as Map),
+      year: 2026,
+      month: 12,
+      bills: bills,
+      boxes: boxes,
+      cards: const [],
+      profile: leo,
+    );
+    expect(decoded.bills.single.effectiveFullBoxBalanceCents, 8199);
+    final decodedNext = decoded.weeks
+        .expand((w) => w.separations)
+        .where((s) => s.billId == 'net' && s.isNextMonthReserve)
+        .toList();
+    expect(decodedNext, isNotEmpty);
+    expect(decodedNext.first.currentBoxBalanceCents, 8199);
+  });
+
+  test('Cartão fecha dia 9 e vence dia 15: compras de Dez entram em Jan e não repetem em Fev+', () {
+    final leo = _profile(
+      'leo',
+      frequency: IncomeFrequency.weekly,
+      income: 100000,
+    );
+    final family = _family(minWeekly: 0, nextMonthReservePercent: 100);
+    const card = CreditCard(
+      id: 'card_leo',
+      name: 'Nubank',
+      closingDay: 9,
+      dueDay: 15,
+      assigneeUid: 'leo',
+      paidMonths: ['2026-12'],
+      subscriptions: [
+        CardSubscription(name: 'Netflix', amountCents: 5000, billingDay: 5),
+        CardSubscription(name: 'Spotify', amountCents: 2000, billingDay: 12),
+      ],
+      purchases: [
+        // Pós-fechamento (dez): cai em Jan/27 (fecha 09/01, vence 15/01)
+        CardPurchase(
+          name: 'Mercado Dez',
+          totalAmountCents: 30000,
+          installments: 1,
+          purchaseDay: 20,
+        ),
+        CardPurchase(
+          name: 'Tênis 3x',
+          totalAmountCents: 30000,
+          installments: 3,
+          currentInstallment: 1,
+          purchaseDay: 18,
+        ),
+        // Pré-fechamento (dez): já pertencia à fatura de Dez/26
+        CardPurchase(
+          name: 'Padaria Dez',
+          totalAmountCents: 5000,
+          installments: 1,
+          purchaseDay: 5,
+        ),
+        CardPurchase(
+          name: 'Celular 2x',
+          totalAmountCents: 40000,
+          installments: 2,
+          currentInstallment: 1,
+          purchaseDay: 4,
+        ),
+      ],
+    );
+
+    final ref = DateTime(2026, 12, 28); // Após fechamento dia 9
+
+    final jan = MonthPlanner.build(
+      profile: leo,
+      family: family,
+      members: [_member(leo)],
+      bills: const [],
+      boxes: const [],
+      cards: const [card],
+      referenceDate: ref,
+      targetYear: 2027,
+      targetMonth: 1,
+    );
+    final janCard = jan.bills.firstWhere((b) => b.bill.id == card.linkedBoxId);
+    // Jan/27: 50 (Netflix) + 20 (Spotify) + 300 (Mercado) + 100 (Tênis 1/3) + 200 (Celular 2/2)
+    expect(janCard.shareCents, 67000);
+    // Reserva em Jan para Fev: apenas 50 + 20 + 100 (Tênis 2/3)
+    expect(janCard.effectiveNextMonthShareCents, 17000);
+
+    final feb = MonthPlanner.build(
+      profile: leo,
+      family: family,
+      members: [_member(leo)],
+      bills: const [],
+      boxes: const [],
+      cards: const [card],
+      referenceDate: ref,
+      targetYear: 2027,
+      targetMonth: 2,
+    );
+    final febCard = feb.bills.firstWhere((b) => b.bill.id == card.linkedBoxId);
+    expect(febCard.shareCents, 17000);
+
+    final mar = MonthPlanner.build(
+      profile: leo,
+      family: family,
+      members: [_member(leo)],
+      bills: const [],
+      boxes: const [],
+      cards: const [card],
+      referenceDate: ref,
+      targetYear: 2027,
+      targetMonth: 3,
+    );
+    final marCard = mar.bills.firstWhere((b) => b.bill.id == card.linkedBoxId);
+    expect(marCard.shareCents, 17000);
+
+    final apr = MonthPlanner.build(
+      profile: leo,
+      family: family,
+      members: [_member(leo)],
+      bills: const [],
+      boxes: const [],
+      cards: const [card],
+      referenceDate: ref,
+      targetYear: 2027,
+      targetMonth: 4,
+    );
+    final aprCard = apr.bills.firstWhere((b) => b.bill.id == card.linkedBoxId);
+    expect(aprCard.shareCents, 7000); // Só assinaturas!
+
+    // Projeção direta usada na aba Cartões também segue a mesma regra:
+    expect(
+      card
+          .projectForMonthOffset(1, todayDay: 28, currentMonthPaid: true)
+          .totalMonthlyDueCents,
+      67000,
+    );
+    expect(
+      card
+          .projectForMonthOffset(2, todayDay: 28, currentMonthPaid: true)
+          .totalMonthlyDueCents,
+      17000,
+    );
+    expect(
+      card
+          .projectForMonthOffset(3, todayDay: 28, currentMonthPaid: true)
+          .totalMonthlyDueCents,
+      17000,
+    );
+    expect(
+      card
+          .projectForMonthOffset(4, todayDay: 28, currentMonthPaid: true)
+          .totalMonthlyDueCents,
+      7000,
+    );
+  });
+
+  test('Cartão vencendo dia 15/01 (sexta) com pagamento toda sexta separa na Semana 1 (antes do vencimento)', () {
+    final leo = UserProfile(
+      uid: 'leo',
+      name: 'Leo',
+      email: 'leo@miudo.app',
+      familyId: 'fam',
+      role: 'owner',
+      inviteCodeUsed: 'ABC234',
+      createdAt: _now,
+      updatedAt: _now,
+      profileCompleted: true,
+      incomeFrequency: IncomeFrequency.weekly,
+      incomeCents: 100000,
+      paydayOfWeek: 5, // Sexta-feira (em Jan/27 cai em 08/01 e 15/01)
+    );
+    const card = CreditCard(
+      id: 'card_due15',
+      name: 'Nubank',
+      closingDay: 9,
+      dueDay: 15,
+      assigneeUid: 'leo',
+      currentInvoiceCents: 40000,
+    );
+
+    final jan = MonthPlanner.build(
+      profile: leo,
+      family: _family(minWeekly: 0, nextMonthReservePercent: 0),
+      members: [_member(leo)],
+      bills: const [],
+      boxes: const [],
+      cards: const [card],
+      referenceDate: DateTime(2027, 1, 4), // Semana 1 de Jan/27 (04/01–10/01)
+      targetYear: 2027,
+      targetMonth: 1,
+    );
+
+    final w1Card = jan.weeks[0].separations
+        .where((s) => s.billId == card.linkedBoxId && !s.isNextMonthReserve)
+        .fold<int>(0, (sum, s) => sum + s.amountCents);
+    final w2Card = jan.weeks[1].separations
+        .where((s) => s.billId == card.linkedBoxId && !s.isNextMonthReserve)
+        .fold<int>(0, (sum, s) => sum + s.amountCents);
+
+    expect(w1Card, 40000);
+    expect(w2Card, 0);
+  });
+
+  test('revisionFor invalida snapshot quando purchaseDay ou parcelas do cartão mudam', () {
+    final leo = _profile('leo', frequency: IncomeFrequency.weekly, income: 100000);
+    final fam = _family();
+    const c1 = CreditCard(
+      id: 'c1',
+      name: 'Card',
+      closingDay: 9,
+      dueDay: 15,
+      purchases: [
+        CardPurchase(
+          name: 'Compra',
+          totalAmountCents: 30000,
+          installments: 1,
+          purchaseDay: 5,
+        ),
+      ],
+    );
+    const c2 = CreditCard(
+      id: 'c1',
+      name: 'Card',
+      closingDay: 9,
+      dueDay: 15,
+      purchases: [
+        CardPurchase(
+          name: 'Compra',
+          totalAmountCents: 30000,
+          installments: 1,
+          purchaseDay: 20,
+        ),
+      ],
+    );
+    final r1 = PlanSnapshotService.revisionFor(
+      family: fam,
+      cards: const [c1],
+      members: [_member(leo)],
+    );
+    final r2 = PlanSnapshotService.revisionFor(
+      family: fam,
+      cards: const [c2],
+      members: [_member(leo)],
+    );
+    expect(r2, isNot(r1));
+  });
+
+  test('Conta de luz dia 21 em Janeiro aparece para pagamento antes do vencimento com data 21/01', () {
+    final leo = _profile(
+      'leo',
+      frequency: IncomeFrequency.weekly,
+      income: 80000,
+    );
+    final family = _family(minWeekly: 20000, nextMonthReservePercent: 0);
+    const bills = [
+      Bill(
+        id: 'luz',
+        name: 'Luz',
+        category: BillCategory.electricity,
+        amountCents: 15000,
+        dueDay: 21,
+        paidMonths: [],
+      ),
+    ];
+    const boxes = [
+      SavingBox(
+        id: 'bill_luz',
+        name: 'Luz',
+        icon: BoxIconKind.savings,
+        allocationCents: 15000,
+        period: IncomeFrequency.monthly,
+        balanceCents: 3400, // R$ 34,00 guardados ainda de Dez
+        billId: 'luz',
+      ),
+    ];
+
+    final janPlan = MonthPlanner.build(
+      profile: leo,
+      family: family,
+      members: [_member(leo)],
+      bills: bills,
+      boxes: boxes,
+      referenceDate: DateTime(2026, 12, 29),
+      targetYear: 2027,
+      targetMonth: 1,
+    );
+
+    final dueWeeks = janPlan.weeks
+        .where((w) => w.billsDue.any((d) => d.bill.id == 'luz'))
+        .toList();
+    expect(dueWeeks, hasLength(1));
+    final dueWeek = dueWeeks.single;
+    final dueItem = dueWeek.billsDue.singleWhere((d) => d.bill.id == 'luz');
+    expect(dueItem.isPaidThisMonth, isFalse);
+    expect(dueItem.dueYear, 2027);
+    expect(dueItem.dueMonth, 1);
+    expect(dueItem.dueDateLabel(1), '21/01');
+    // Deve estar agendada estritamente antes de 21/01/2027.
+    expect(dueWeek.calendarWeek.end.isBefore(DateTime(2027, 1, 21)), isTrue);
+  });
+
+  test('Pagamento ocorre na semana em que a caixinha completa e reserva do próximo mês começa logo depois', () {
+    final leo = _profile(
+      'leo',
+      frequency: IncomeFrequency.weekly,
+      income: 70000, // R$ 700/semana
+    );
+    final family = _family(minWeekly: 20000, nextMonthReservePercent: 100);
+    const bills = [
+      Bill(
+        id: 'internet',
+        name: 'Internet',
+        category: BillCategory.internet,
+        amountCents: 60000, // R$ 600 vence dia 25
+        dueDay: 25,
+        assigneeUid: 'leo',
+      ),
+    ];
+    const boxes = [
+      SavingBox(
+        id: 'bill_internet',
+        name: 'Internet',
+        icon: BoxIconKind.savings,
+        allocationCents: 60000,
+        period: IncomeFrequency.monthly,
+        balanceCents: 60000, // Já está 100% completa na Semana 1!
+        billId: 'internet',
+      ),
+    ];
+
+    final plan = MonthPlanner.build(
+      profile: leo,
+      family: family,
+      members: [_member(leo)],
+      bills: bills,
+      boxes: boxes,
+      referenceDate: DateTime(2026, 12, 1), // Semana 1 de Dez/26
+      targetYear: 2026,
+      targetMonth: 12,
+    );
+
+    // Caixinha completa na Semana 1 -> pagamento agendado na Semana 1.
+    expect(plan.weeks[0].billsDue.any((d) => d.bill.id == 'internet'), isTrue);
+    expect(plan.weeks[0].nextMonthReserveCents, 0);
+    // Reserva do próximo mês começa logo na semana seguinte (Semana 2), sem esperar o dia 25!
+    expect(plan.weeks[1].nextMonthReserveCents, greaterThan(0));
+  });
+
+  test('Conta que completa na Semana 2 agenda pagamento na Semana 2 e reserva próx. mês a partir da Semana 3', () {
+    final leo = _profile(
+      'leo',
+      frequency: IncomeFrequency.weekly,
+      income: 70000, // R$ 700/semana
+    );
+    final family = _family(minWeekly: 25000, nextMonthReservePercent: 100);
+    const bills = [
+      Bill(
+        id: 'curso',
+        name: 'Curso',
+        category: BillCategory.other,
+        amountCents: 60000, // R$ 600 vence dia 28 (Semana 5 em Dez/26)
+        dueDay: 28,
+        assigneeUid: 'leo',
+      ),
+    ];
+
+    final plan = MonthPlanner.build(
+      profile: leo,
+      family: family,
+      members: [_member(leo)],
+      bills: bills,
+      boxes: const [],
+      referenceDate: DateTime(2026, 12, 1),
+      targetYear: 2026,
+      targetMonth: 12,
+      // Força preenchimento equilibrado entre as semanas antes do vencimento
+      spreadEvenly: true,
+    );
+
+    final sepWeeks = [
+      for (var i = 0; i < plan.weeks.length; i++)
+        if (plan.weeks[i].separations.any(
+          (s) => s.billId == 'curso' && !s.isNextMonthReserve,
+        ))
+          i,
+    ];
+    expect(sepWeeks, isNotEmpty);
+    final completionWeek = sepWeeks.last;
+    final payWeekIdx = plan.weeks.indexWhere(
+      (w) => w.billsDue.any((d) => d.bill.id == 'curso'),
+    );
+    expect(payWeekIdx, completionWeek);
+    // Nenhuma reserva do próximo mês acontece antes ou na mesma semana do pagamento.
+    for (var w = 0; w <= payWeekIdx; w++) {
+      expect(
+        plan.weeks[w].separations.where(
+          (s) => s.billId == 'curso' && s.isNextMonthReserve,
+        ),
+        isEmpty,
+      );
+    }
+    // Logo após a semana do pagamento (payWeekIdx + 1), a reserva pode começar.
+    expect(
+      plan.weeks
+          .skip(payWeekIdx + 1)
+          .any(
+            (w) => w.separations.any(
+              (s) => s.billId == 'curso' && s.isNextMonthReserve,
+            ),
+          ),
+      isTrue,
+    );
+  });
+
+  test('Objetivo com goalStartDate futuro não aparece antes do mês de início e entra no mês escolhido', () {
+    final leo = _profile(
+      'leo',
+      frequency: IncomeFrequency.monthly,
+      income: 300000,
+    );
+    const bills = [
+      Bill(
+        id: 'moto',
+        name: 'Moto',
+        category: BillCategory.other,
+        amountCents: 50000,
+        dueDay: 28,
+        isGoal: true,
+        goalMonths: 6,
+        goalStartDate: '2027-02-01',
+        totalDebtCents: 300000,
+        assigneeUid: 'leo',
+      ),
+    ];
+
+    final janPlan = MonthPlanner.build(
+      profile: leo,
+      family: _family(),
+      members: [_member(leo)],
+      bills: bills,
+      boxes: const [],
+      referenceDate: DateTime(2026, 12, 29),
+      targetYear: 2027,
+      targetMonth: 1,
+    );
+    expect(janPlan.bills.any((b) => b.bill.id == 'moto'), isFalse);
+
+    final febPlan = MonthPlanner.build(
+      profile: leo,
+      family: _family(),
+      members: [_member(leo)],
+      bills: bills,
+      boxes: const [],
+      referenceDate: DateTime(2026, 12, 29),
+      targetYear: 2027,
+      targetMonth: 2,
+    );
+    expect(febPlan.bills.any((b) => b.bill.id == 'moto'), isTrue);
+  });
 }

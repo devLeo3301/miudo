@@ -68,16 +68,16 @@ class InteractiveTourBanner extends StatelessWidget {
       nextTabIndex: 4,
       title: '4/5 • Cartões e Faturas',
       instruction:
-          'Acompanhe faturas por mês, assinaturas e aumente o limite pelo banco ou por caixinha. Agora toque em Caixinhas abaixo.',
-      actionHint: 'Toque em "Caixinhas" na barra inferior ↓',
+          'Acompanhe faturas por mês, assinaturas e aumente o limite pelo banco ou por caixinha. Agora toque em Carteira abaixo.',
+      actionHint: 'Toque em "Carteira" na barra inferior ↓',
     ),
     InteractiveTourStep(
       stepNumber: 5,
       expectedTabIndex: 4,
       nextTabIndex: null,
-      title: '5/5 • Caixinhas e Reposições',
+      title: '5/5 • Carteira (Caixinhas e Gastos)',
       instruction:
-          'Aqui ficam suas reservas, reposições (gás, ração) e caixinhas automáticas das contas. Tudo pronto para começar!',
+          'Aqui ficam suas caixinhas, reposições e o registro de gastos para ver no fim do mês com o que você gastou. Tudo pronto!',
       actionHint: 'Toque em "Concluir tutorial" para finalizar.',
     ),
   ];

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../models/box_expense.dart';
 import '../../models/family.dart';
 import '../../models/saving_box.dart';
 import '../../services/auth_family_service.dart';
@@ -28,6 +29,41 @@ class BoxesTab extends StatefulWidget {
 
 class _BoxesTabState extends State<BoxesTab> {
   bool _creating = false;
+  int _sectionIndex = 0; // 0 = Caixinhas, 1 = Gastos
+  late DateTime _selectedExpenseMonth = DateTime(
+    DateTime.now().year,
+    DateTime.now().month,
+  );
+
+  static const _monthNames = <String>[
+    'Janeiro',
+    'Fevereiro',
+    'Março',
+    'Abril',
+    'Maio',
+    'Junho',
+    'Julho',
+    'Agosto',
+    'Setembro',
+    'Outubro',
+    'Novembro',
+    'Dezembro',
+  ];
+
+  String get _selectedMonthKey =>
+      '${_selectedExpenseMonth.year}-${_selectedExpenseMonth.month.toString().padLeft(2, '0')}';
+
+  String get _selectedMonthLabel =>
+      '${_monthNames[_selectedExpenseMonth.month - 1]} de ${_selectedExpenseMonth.year}';
+
+  void _shiftExpenseMonth(int delta) {
+    setState(() {
+      _selectedExpenseMonth = DateTime(
+        _selectedExpenseMonth.year,
+        _selectedExpenseMonth.month + delta,
+      );
+    });
+  }
 
   Future<void> _openForm({SavingBox? box}) {
     return showModalBottomSheet<void>(
@@ -73,100 +109,204 @@ class _BoxesTabState extends State<BoxesTab> {
     }
   }
 
-  Future<void> _openExpenseAction(SavingBox box) async {
+  Future<void> _openExpenseAction([SavingBox? initialBox]) async {
+    final boxes = widget.data.boxes;
+    if (boxes.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Crie uma caixinha antes de registrar um gasto.'),
+        ),
+      );
+      return;
+    }
+
+    var selectedBox = initialBox ?? boxes.first;
+    var selectedCategory = selectedBox.icon == BoxIconKind.health
+        ? ExpenseCategory.saude
+        : selectedBox.icon == BoxIconKind.cart
+            ? ExpenseCategory.mercado
+            : selectedBox.icon == BoxIconKind.shield
+                ? ExpenseCategory.imprevisto
+                : ExpenseCategory.outros;
     final amountController = TextEditingController();
     final descController = TextEditingController();
     String? error;
     var saving = false;
 
-    await showDialog<void>(
+    await showModalBottomSheet<void>(
       context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-          title: Text(
-            'Informar gasto em ${box.name}',
-            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18),
+      isScrollControlled: true,
+      useSafeArea: true,
+      constraints: const BoxConstraints(maxWidth: 620),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, setSheetState) => Padding(
+          padding: EdgeInsets.only(
+            left: 24,
+            right: 24,
+            top: 22,
+            bottom: MediaQuery.viewInsetsOf(sheetContext).bottom + 24,
           ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Saldo atual: ${CurrencyUtils.formatCents(box.balanceCents)}. O gasto será descontado e salvo para análise do Miu.',
-                style: TextStyle(fontSize: 13, color: mutedOf(context)),
-              ),
-              const SizedBox(height: 14),
-              TextField(
-                controller: amountController,
-                autofocus: true,
-                keyboardType: TextInputType.number,
-                inputFormatters: [BrlCurrencyInputFormatter()],
-                style: const TextStyle(fontWeight: FontWeight.w800),
-                decoration: InputDecoration(
-                  labelText: 'Valor gasto',
-                  prefixText: 'R\$ ',
-                  errorText: error,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Registrar gasto',
+                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
                 ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: descController,
-                textCapitalization: TextCapitalization.sentences,
-                decoration: const InputDecoration(
-                  labelText: 'Com o que foi gasto? (opcional)',
-                  hintText: 'Ex.: mercado, remédio, conserto...',
+                const SizedBox(height: 4),
+                Text(
+                  'O valor sai da caixinha e entra no resumo mensal da Carteira.',
+                  style: TextStyle(fontSize: 13, color: mutedOf(context)),
                 ),
-              ),
-            ],
+                const SizedBox(height: 16),
+                TextField(
+                  key: const ValueKey('expense_amount_field'),
+                  controller: amountController,
+                  autofocus: true,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [BrlCurrencyInputFormatter()],
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 20,
+                  ),
+                  decoration: InputDecoration(
+                    labelText: 'Valor gasto',
+                    prefixText: 'R\$ ',
+                    errorText: error,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  'De qual caixinha saiu?',
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                ),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  key: ValueKey('expense_box_dropdown_${selectedBox.id}'),
+                  initialValue: selectedBox.id,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    prefixIcon: Icon(Icons.savings_outlined),
+                  ),
+                  items: [
+                    for (final b in boxes)
+                      DropdownMenuItem<String>(
+                        value: b.id,
+                        child: Text(
+                          '${b.name} (${CurrencyUtils.formatCents(b.balanceCents)})',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: saving
+                      ? null
+                      : (id) {
+                          if (id == null) return;
+                          final found = boxes.where((b) => b.id == id);
+                          if (found.isNotEmpty) {
+                            setSheetState(() => selectedBox = found.first);
+                          }
+                        },
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  'Categoria do gasto',
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final cat in ExpenseCategory.values)
+                      ChoiceChip(
+                        avatar: Icon(cat.icon, size: 16),
+                        label: Text(cat.shortLabel),
+                        selected: selectedCategory == cat,
+                        onSelected: saving
+                            ? null
+                            : (_) =>
+                                setSheetState(() => selectedCategory = cat),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  key: const ValueKey('expense_description_field'),
+                  controller: descController,
+                  textCapitalization: TextCapitalization.sentences,
+                  decoration: const InputDecoration(
+                    labelText: 'Com o que foi gasto? (opcional)',
+                    hintText: 'Ex.: remédio na farmácia, mercado, conserto...',
+                    prefixIcon: Icon(Icons.notes_rounded),
+                  ),
+                ),
+                const SizedBox(height: 20),
+                FilledButton.icon(
+                  key: const ValueKey('confirm_expense_button'),
+                  onPressed: saving
+                      ? null
+                      : () async {
+                          final cents =
+                              CurrencyUtils.parseToCents(amountController.text);
+                          if (cents <= 0) {
+                            setSheetState(
+                              () => error = 'Informe um valor maior que zero.',
+                            );
+                            return;
+                          }
+                          setSheetState(() {
+                            saving = true;
+                            error = null;
+                          });
+                          final encoded = ExpenseCategory.encodeDescription(
+                            selectedCategory,
+                            descController.text,
+                          );
+                          try {
+                            await widget.planning.recordBoxExpense(
+                              familyId: widget.familyId,
+                              box: selectedBox,
+                              amountCents: cents,
+                              description: encoded,
+                              uid: widget.uid,
+                            );
+                            if (sheetContext.mounted) {
+                              Navigator.of(sheetContext).pop();
+                            }
+                          } on AuthFamilyException catch (e) {
+                            setSheetState(() {
+                              saving = false;
+                              error = e.message;
+                            });
+                          }
+                        },
+                  icon: saving
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.check_rounded, size: 18),
+                  label: const Text('Registrar gasto'),
+                ),
+              ],
+            ),
           ),
-          actions: [
-            TextButton(
-              onPressed: saving ? null : () => Navigator.of(dialogContext).pop(),
-              child: const Text('Cancelar'),
-            ),
-            FilledButton(
-              onPressed: saving
-                  ? null
-                  : () async {
-                      final cents = int.tryParse(
-                            amountController.text.replaceAll(
-                              RegExp(r'[^0-9]'),
-                              '',
-                            ),
-                          ) ??
-                          0;
-                      if (cents <= 0) {
-                        setDialogState(
-                          () => error = 'Informe um valor maior que zero.',
-                        );
-                        return;
-                      }
-                      setDialogState(() {
-                        saving = true;
-                        error = null;
-                      });
-                      try {
-                        await widget.planning.recordBoxExpense(
-                          familyId: widget.familyId,
-                          box: box,
-                          amountCents: cents,
-                          description: descController.text,
-                          uid: widget.uid,
-                        );
-                        if (dialogContext.mounted) {
-                          Navigator.of(dialogContext).pop();
-                        }
-                      } on AuthFamilyException catch (e) {
-                        setDialogState(() {
-                          saving = false;
-                          error = e.message;
-                        });
-                      }
-                    },
-              child: const Text('Registrar gasto'),
-            ),
-          ],
         ),
       ),
     );
@@ -299,11 +439,17 @@ class _BoxesTabState extends State<BoxesTab> {
     final totalBalance = boxes.fold<int>(0, (sum, b) => sum + b.balanceCents);
     final monthlyAllocation = data.plan.boxesCents;
 
+    final monthExpenses = data.boxExpenses
+        .where((e) => e.monthKey == _selectedMonthKey)
+        .toList();
+    final monthSpentCents =
+        monthExpenses.fold<int>(0, (sum, e) => sum + e.amountCents);
+
     return TabPage(
       children: [
         // 1. Open-canvas Header
         Padding(
-          padding: const EdgeInsets.fromLTRB(4, 6, 4, 18),
+          padding: const EdgeInsets.fromLTRB(4, 6, 4, 14),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
@@ -312,7 +458,7 @@ class _BoxesTabState extends State<BoxesTab> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'SALDO EM CAIXINHAS',
+                      'SALDO NA CARTEIRA',
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
@@ -354,8 +500,54 @@ class _BoxesTabState extends State<BoxesTab> {
           ),
         ),
 
-        // 2. Empty state or clean grouped lists
-        if (boxes.isEmpty)
+        // 2. View selector: Caixinhas | Gastos
+        SegmentedButton<int>(
+          segments: [
+            const ButtonSegment<int>(
+              value: 0,
+              icon: Icon(Icons.savings_outlined, size: 17),
+              label: Text('Caixinhas'),
+            ),
+            ButtonSegment<int>(
+              value: 1,
+              icon: const Icon(Icons.receipt_long_outlined, size: 17),
+              label: Text(
+                monthExpenses.isEmpty
+                    ? 'Gastos'
+                    : 'Gastos (${monthExpenses.length})',
+              ),
+            ),
+          ],
+          selected: {_sectionIndex},
+          onSelectionChanged: (s) => setState(() => _sectionIndex = s.first),
+        ),
+        const SizedBox(height: 12),
+
+        if (boxes.isNotEmpty) ...[
+          OutlinedButton.icon(
+            key: const ValueKey('wallet_record_expense_button'),
+            onPressed: () => _openExpenseAction(),
+            icon: const Icon(Icons.remove_circle_outline_rounded, size: 18),
+            label: Text(
+              monthSpentCents > 0
+                  ? 'Registrar gasto • ${CurrencyUtils.formatCents(monthSpentCents)} em ${_monthNames[_selectedExpenseMonth.month - 1]}'
+                  : 'Registrar gasto',
+            ),
+          ),
+          const SizedBox(height: 18),
+        ],
+
+        // 3. Section body
+        if (_sectionIndex == 1)
+          _ExpensesMonthlyView(
+            monthLabel: _selectedMonthLabel,
+            expenses: monthExpenses,
+            data: data,
+            onPrevMonth: () => _shiftExpenseMonth(-1),
+            onNextMonth: () => _shiftExpenseMonth(1),
+            onRecordExpense: () => _openExpenseAction(),
+          )
+        else if (boxes.isEmpty)
           EmptyStateCard(
             icon: Icons.savings_rounded,
             title: 'Nenhuma caixinha ainda',
@@ -491,6 +683,330 @@ class _BoxesTabState extends State<BoxesTab> {
           ],
         ],
       ],
+    );
+  }
+}
+
+class _ExpensesMonthlyView extends StatelessWidget {
+  const _ExpensesMonthlyView({
+    required this.monthLabel,
+    required this.expenses,
+    required this.data,
+    required this.onPrevMonth,
+    required this.onNextMonth,
+    required this.onRecordExpense,
+  });
+
+  final String monthLabel;
+  final List<BoxExpense> expenses;
+  final ShellData data;
+  final VoidCallback onPrevMonth;
+  final VoidCallback onNextMonth;
+  final VoidCallback onRecordExpense;
+
+  @override
+  Widget build(BuildContext context) {
+    final totalCents = expenses.fold<int>(0, (sum, e) => sum + e.amountCents);
+    final byCategory = <ExpenseCategory, int>{};
+    final byBox = <String, int>{};
+    for (final e in expenses) {
+      byCategory[e.category] = (byCategory[e.category] ?? 0) + e.amountCents;
+      byBox[e.boxName] = (byBox[e.boxName] ?? 0) + e.amountCents;
+    }
+    final sortedCategories = byCategory.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final sortedBoxes = byBox.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final accent = accentOf(context);
+    final muted = mutedOf(context);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Month switcher
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            child: Row(
+              children: [
+                IconButton(
+                  tooltip: 'Mês anterior',
+                  onPressed: onPrevMonth,
+                  icon: const Icon(Icons.chevron_left_rounded),
+                ),
+                Expanded(
+                  child: Text(
+                    monthLabel,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 15,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Próximo mês',
+                  onPressed: onNextMonth,
+                  icon: const Icon(Icons.chevron_right_rounded),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        if (expenses.isEmpty)
+          EmptyStateCard(
+            icon: Icons.receipt_long_rounded,
+            title: 'Nenhum gasto registrado',
+            message:
+                'Quando usar dinheiro de uma caixinha (como remédios ou imprevistos), registre aqui para acompanhar tudo no fim do mês.',
+            actionLabel: 'Registrar gasto',
+            onAction: onRecordExpense,
+          )
+        else ...[
+          // Monthly summary card
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'TOTAL GASTO NO MÊS',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.9,
+                      color: muted,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    CurrencyUtils.formatCents(totalCents),
+                    style: const TextStyle(
+                      fontSize: 28,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.8,
+                      fontFeatures: kTabularFigures,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '${expenses.length} ${expenses.length == 1 ? 'registro' : 'registros'} • maior gasto: ${sortedCategories.first.key.label}',
+                    style: TextStyle(fontSize: 12.5, color: muted),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+
+          // Breakdown by category
+          _SectionLabel(
+            title: 'POR CATEGORIA',
+            count: sortedCategories.length,
+          ),
+          const SizedBox(height: 8),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              child: Column(
+                children: [
+                  for (var i = 0; i < sortedCategories.length; i++) ...[
+                    if (i > 0) Divider(height: 18, color: borderOf(context)),
+                    Builder(
+                      builder: (context) {
+                        final entry = sortedCategories[i];
+                        final ratio = totalCents > 0
+                            ? (entry.value / totalCents).clamp(0.0, 1.0)
+                            : 0.0;
+                        final pct = (ratio * 100).round();
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(entry.key.icon, size: 18, color: accent),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    entry.key.label,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 14,
+                                    ),
+                                  ),
+                                ),
+                                Text(
+                                  '${CurrencyUtils.formatCents(entry.value)} · $pct%',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 13.5,
+                                    fontFeatures: kTabularFigures,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(99),
+                              child: LinearProgressIndicator(
+                                value: ratio,
+                                minHeight: 5,
+                                backgroundColor: borderOf(context),
+                              ),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+
+          // Breakdown by box
+          _SectionLabel(
+            title: 'DE ONDE SAIU (POR CAIXINHA)',
+            count: sortedBoxes.length,
+          ),
+          const SizedBox(height: 8),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              child: Column(
+                children: [
+                  for (var i = 0; i < sortedBoxes.length; i++) ...[
+                    if (i > 0) Divider(height: 14, color: borderOf(context)),
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.savings_outlined,
+                          size: 17,
+                          color: muted,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            sortedBoxes[i].key,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w600,
+                              fontSize: 13.8,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          CurrencyUtils.formatCents(sortedBoxes[i].value),
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 13.5,
+                            fontFeatures: kTabularFigures,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+
+          // Expense log for the month
+          _SectionLabel(
+            title: 'HISTÓRICO DO MÊS',
+            count: expenses.length,
+          ),
+          const SizedBox(height: 8),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              child: Column(
+                children: [
+                  for (var i = 0; i < expenses.length; i++) ...[
+                    if (i > 0) Divider(height: 1, color: borderOf(context)),
+                    _ExpenseRow(
+                      expense: expenses[i],
+                      memberName: data.memberName(expenses[i].uid),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _ExpenseRow extends StatelessWidget {
+  const _ExpenseRow({
+    required this.expense,
+    required this.memberName,
+  });
+
+  final BoxExpense expense;
+  final String memberName;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = accentOf(context);
+    final muted = mutedOf(context);
+    final day = expense.createdAt.day.toString().padLeft(2, '0');
+    final month = expense.createdAt.month.toString().padLeft(2, '0');
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Row(
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: accent.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(expense.category.icon, size: 18, color: accent),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  expense.displayTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${expense.category.shortLabel} • ${expense.boxName} • $memberName • $day/$month',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11.8, color: muted),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          Text(
+            '-${CurrencyUtils.formatCents(expense.amountCents)}',
+            style: const TextStyle(
+              fontWeight: FontWeight.w800,
+              fontSize: 14,
+              fontFeatures: kTabularFigures,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

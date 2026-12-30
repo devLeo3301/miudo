@@ -6,6 +6,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
 import '../models/bill.dart';
+import '../models/box_expense.dart';
 import '../models/credit_card.dart';
 import '../models/family.dart';
 import '../models/family_activity.dart';
@@ -69,6 +70,7 @@ class _MainShellState extends State<MainShell> {
   List<CreditCard> _cards = const <CreditCard>[];
   List<IncomeEntry> _incomes = const <IncomeEntry>[];
   List<FamilyActivity> _activities = const <FamilyActivity>[];
+  List<BoxExpense> _boxExpenses = const <BoxExpense>[];
   Map<String, MonthlyOverride> _monthlyOverrides =
       const <String, MonthlyOverride>{};
   List<PlanDeposit> _planDeposits = const <PlanDeposit>[];
@@ -99,6 +101,7 @@ class _MainShellState extends State<MainShell> {
       override: _monthlyOverrides[monthKey],
       cards: _cards,
       members: _membersWithMe,
+      bills: _bills,
     );
     final nextKey = '$monthKey|$revision';
     if (_cachedPlanFuture == null || _cachedPlanKey != nextKey) {
@@ -180,6 +183,13 @@ class _MainShellState extends State<MainShell> {
           setState(() => _activities = value);
         }
       }, onError: (Object error) => _handleSyncError('atividades', error)),
+    );
+    _subs.add(
+      widget.planning.watchBoxExpenses(familyId).listen((value) {
+        if (mounted) {
+          setState(() => _boxExpenses = value);
+        }
+      }, onError: (Object error) => _handleSyncError('gastos', error)),
     );
     _subs.add(
       widget.planning.watchMonthlyOverrides(familyId).listen((value) {
@@ -470,6 +480,7 @@ class _MainShellState extends State<MainShell> {
       cards: _cards,
       incomes: _incomes,
       activities: _activities,
+      boxExpenses: _boxExpenses,
       monthlyOverrides: _monthlyOverrides,
       planOverride: effectivePlan,
       loadPlans: _loadPlans,
@@ -610,9 +621,9 @@ class _MainShellState extends State<MainShell> {
                     label: 'Cartões',
                   ),
                   NavigationDestination(
-                    icon: Icon(Icons.savings_outlined),
-                    selectedIcon: Icon(Icons.savings_rounded),
-                    label: 'Caixinhas',
+                    icon: Icon(Icons.account_balance_wallet_outlined),
+                    selectedIcon: Icon(Icons.account_balance_wallet_rounded),
+                    label: 'Carteira',
                   ),
                 ],
               ),

@@ -8,6 +8,89 @@ import '../models/user_profile.dart';
 import 'currency_utils.dart';
 import 'week_calendar.dart';
 
+/// Status of a bill's (or card's) FULL family saving box for a given month.
+///
+/// Enforces the rule that the current box balance ONLY counts toward the next
+/// month (or toward a future month's progress bar) once the current/previous
+/// month's bill is paid.
+class BillBoxAllocation {
+  const BillBoxAllocation({
+    required this.rawBoxBalanceCents,
+    required this.countedForMonthCents,
+    required this.reservedForNextMonthCents,
+    required this.heldForPreviousMonthCents,
+    required this.isPaidThisMonth,
+    required this.isPreviousMonthPaid,
+    required this.isWaitingPreviousPayment,
+  });
+
+  /// Actual full balance currently sitting in the family's linked box.
+  final int rawBoxBalanceCents;
+
+  /// Full balance that counts toward the selected month's progress bar.
+  final int countedForMonthCents;
+
+  /// When [isPaidThisMonth] is true, balance already saved for the next month.
+  final int reservedForNextMonthCents;
+
+  /// When viewing a future month whose previous month is still unpaid, balance
+  /// that is still reserved for that previous month (not counted here).
+  final int heldForPreviousMonthCents;
+
+  final bool isPaidThisMonth;
+  final bool isPreviousMonthPaid;
+  final bool isWaitingPreviousPayment;
+
+  /// Computes the box allocation for `(year, month)` relative to `referenceDate`.
+  static BillBoxAllocation compute({
+    required int rawBoxBalanceCents,
+    required bool isPaidThisMonth,
+    required bool isPreviousMonthPaid,
+    required int year,
+    required int month,
+    DateTime? referenceDate,
+  }) {
+    final safeBalance = max(0, rawBoxBalanceCents);
+    final owner = WeekCalendar.ownerMonthOf(referenceDate ?? DateTime.now());
+    final isFutureMonth =
+        year > owner.year || (year == owner.year && month > owner.month);
+
+    if (isPaidThisMonth) {
+      return BillBoxAllocation(
+        rawBoxBalanceCents: safeBalance,
+        countedForMonthCents: 0,
+        reservedForNextMonthCents: safeBalance,
+        heldForPreviousMonthCents: 0,
+        isPaidThisMonth: true,
+        isPreviousMonthPaid: isPreviousMonthPaid,
+        isWaitingPreviousPayment: false,
+      );
+    }
+
+    if (isFutureMonth && !isPreviousMonthPaid) {
+      return BillBoxAllocation(
+        rawBoxBalanceCents: safeBalance,
+        countedForMonthCents: 0,
+        reservedForNextMonthCents: 0,
+        heldForPreviousMonthCents: safeBalance,
+        isPaidThisMonth: false,
+        isPreviousMonthPaid: false,
+        isWaitingPreviousPayment: true,
+      );
+    }
+
+    return BillBoxAllocation(
+      rawBoxBalanceCents: safeBalance,
+      countedForMonthCents: safeBalance,
+      reservedForNextMonthCents: 0,
+      heldForPreviousMonthCents: 0,
+      isPaidThisMonth: false,
+      isPreviousMonthPaid: isPreviousMonthPaid,
+      isWaitingPreviousPayment: false,
+    );
+  }
+}
+
 class PlannedBill {
   const PlannedBill({
     required this.bill,
@@ -16,6 +99,11 @@ class PlannedBill {
     required this.isPaidThisMonth,
     required this.boxId,
     required this.boxBalanceCents,
+    this.fullBoxBalanceCents,
+    this.nextMonthShareCents,
+    this.nextMonthFullCents,
+    this.dueYear,
+    this.dueMonth,
   });
 
   final Bill bill;
@@ -23,12 +111,49 @@ class PlannedBill {
   final bool autoDeducted;
   final bool isPaidThisMonth;
   final String boxId;
+
+  /// Member's internal share of the box balance (used to compute [remainingCents]
+  /// without double-counting across family members).
   final int boxBalanceCents;
+
+  /// Full family balance of the linked saving box (always 100%, never split).
+  final int? fullBoxBalanceCents;
+
+  /// Optional override for the next-month reserve target (used by credit cards
+  /// so one-time purchases are NOT reserved again for next month).
+  final int? nextMonthShareCents;
+
+  /// Optional override for the FULL family next-month reserve target (avoids
+  /// rounding drift and keeps shared credit card reserves accurate).
+  final int? nextMonthFullCents;
+
+  /// Real year/month of the due invoice (important when a next-month bill like
+  /// 01/01 appears inside December's planning weeks).
+  final int? dueYear;
+  final int? dueMonth;
+
+  /// Full family box balance (falls back to [boxBalanceCents] if unset).
+  int get effectiveFullBoxBalanceCents => fullBoxBalanceCents ?? boxBalanceCents;
+
+  /// Full family amount due for this bill/card in the month.
+  int get fullAmountCents => bill.effectiveMonthlyAmountCents;
+
+  int get effectiveNextMonthShareCents => nextMonthShareCents ?? shareCents;
+
+  int get effectiveNextMonthFullCents =>
+      nextMonthFullCents ?? bill.effectiveMonthlyAmountCents;
+
+  String dueDateLabel(int fallbackMonth) {
+    final m = (dueMonth ?? fallbackMonth).toString().padLeft(2, '0');
+    final d = bill.dueDay.toString().padLeft(2, '0');
+    return '$d/$m';
+  }
 
   int get week => bill.effectiveWeek;
   int get remainingCents =>
       isPaidThisMonth ? 0 : max(0, shareCents - boxBalanceCents);
-  bool get isCoveredByBox => !isPaidThisMonth && boxBalanceCents >= shareCents;
+  bool get isCoveredByBox =>
+      !isPaidThisMonth && effectiveFullBoxBalanceCents >= fullAmountCents;
 }
 
 class PlannedBox {
@@ -324,6 +449,7 @@ class MonthPlanner {
     final steps = min(monthsAhead, 12);
     var projectedBills = List<Bill>.from(bills);
     var projectedBoxes = List<SavingBox>.from(boxes);
+    var projectedCards = List<CreditCard>.from(cards);
 
     for (var step = 0; step < steps; step++) {
       final cursor = DateTime(owner.year, owner.month + step, 1);
@@ -333,12 +459,21 @@ class MonthPlanner {
         members: members,
         bills: projectedBills,
         boxes: projectedBoxes,
-        cards: cards,
+        cards: projectedCards,
         now: now,
         owner: owner,
         year: cursor.year,
         month: cursor.month,
       );
+      projectedCards = projectedCards
+          .map(
+            (c) => c.advanceOneMonth(
+              cycleAlreadyClosed: step == 0 && c.isClosedForDay(now.day),
+              currentMonthPaid:
+                  step == 0 && c.isPaidFor(cursor.year, cursor.month),
+            ),
+          )
+          .toList(growable: false);
 
       final nextReserveByBox = <String, int>{};
       if (stepPlan.isWeekly) {
@@ -354,13 +489,16 @@ class MonthPlanner {
       }
 
       final billById = <String, Bill>{for (final b in projectedBills) b.id: b};
-      final plannedShareByBillId = <String, int>{
-        for (final pb in stepPlan.bills) pb.bill.id: pb.shareCents,
+      final plannedByBillId = <String, PlannedBill>{
+        for (final pb in stepPlan.bills) pb.bill.id: pb,
       };
 
       projectedBills = projectedBills
           .map((bill) {
             if (!bill.isGoal && !bill.isInstallment) {
+              return bill;
+            }
+            if (bill.isGoal && !bill.hasGoalStartedFor(cursor.year, cursor.month)) {
               return bill;
             }
             if (bill.isPaidFor(cursor.year, cursor.month) ||
@@ -393,17 +531,26 @@ class MonthPlanner {
               final myReserve = nextReserveByBox[box.id] ?? 0;
               var familyReserve = myReserve;
               final linkedBill = billById[box.billId];
+              final linkedPlanned = plannedByBillId[box.billId];
               final alreadyPaid =
-                  linkedBill?.isPaidFor(cursor.year, cursor.month) ?? false;
-              if (myReserve > 0 &&
-                  linkedBill != null &&
-                  linkedBill.assigneeUid.isEmpty) {
-                final myBillShare = plannedShareByBillId[linkedBill.id] ?? 0;
-                final fullBill = linkedBill.effectiveMonthlyAmountCents;
-                if (myBillShare > 0 && fullBill > myBillShare) {
+                  linkedBill?.isPaidFor(cursor.year, cursor.month) ??
+                  linkedPlanned?.isPaidThisMonth ??
+                  false;
+              final isSharedLinked =
+                  linkedBill != null
+                      ? linkedBill.assigneeUid.isEmpty
+                      : (linkedPlanned?.bill.isShared ?? false);
+              if (myReserve > 0 && isSharedLinked) {
+                final myNextShare =
+                    linkedPlanned?.effectiveNextMonthShareCents ?? 0;
+                final fullNextTarget =
+                    linkedPlanned?.effectiveNextMonthFullCents ??
+                    linkedBill?.effectiveMonthlyAmountCents ??
+                    0;
+                if (myNextShare > 0 && fullNextTarget > myNextShare) {
                   familyReserve = min(
-                    fullBill,
-                    (myReserve * fullBill / myBillShare).round(),
+                    fullNextTarget,
+                    (myReserve * fullNextTarget / myNextShare).round(),
                   );
                 }
               }
@@ -427,7 +574,7 @@ class MonthPlanner {
       members: members,
       bills: projectedBills,
       boxes: projectedBoxes,
-      cards: cards,
+      cards: projectedCards,
       now: now,
       owner: owner,
       year: year,
@@ -521,6 +668,9 @@ class MonthPlanner {
       if (bill.isInstallmentPaidOff) {
         continue;
       }
+      if (bill.isGoal && !bill.hasGoalStartedFor(year, month)) {
+        continue;
+      }
       final monthlyAmount = bill.effectiveMonthlyAmountCents;
       final linkedBox = billBoxByBillId[bill.id];
       final paid = bill.isPaidFor(year, month);
@@ -534,6 +684,7 @@ class MonthPlanner {
               isPaidThisMonth: paid,
               boxId: linkedBox?.id ?? bill.linkedBoxId,
               boxBalanceCents: linkedBox?.balanceCents ?? 0,
+              fullBoxBalanceCents: linkedBox?.balanceCents ?? 0,
             ),
           );
         }
@@ -543,8 +694,9 @@ class MonthPlanner {
       if (mine > 0) {
         final rawBoxBal = linkedBox?.balanceCents ?? 0;
         // For shared bills, each member gets credit only for their proportional
-        // share of the shared caixinha balance so the family never double-counts
-        // existing savings (e.g. R$ 385 already saved -> Leo gets 600/1100, wife gets 500/1100).
+        // share of the shared caixinha balance internally so the family never
+        // double-counts existing savings when splitting what each member must
+        // separate. Display always uses [fullBoxBalanceCents] (100% of the box).
         final myBoxBal = bill.isShared ? share(rawBoxBal, '') : rawBoxBal;
         plannedBills.add(
           PlannedBill(
@@ -554,6 +706,7 @@ class MonthPlanner {
             isPaidThisMonth: paid,
             boxId: linkedBox?.id ?? bill.linkedBoxId,
             boxBalanceCents: myBoxBal,
+            fullBoxBalanceCents: rawBoxBal,
           ),
         );
       }
@@ -580,6 +733,15 @@ class MonthPlanner {
       final myCardBoxBal = card.isShared
           ? share(rawCardBoxBal, '')
           : rawCardBoxBal;
+      final nextCard = card.advanceOneMonth(
+        cycleAlreadyClosed:
+            isViewingCurrentMonthForCards && card.isClosedForDay(now.day),
+        currentMonthPaid: isViewingCurrentMonthForCards && paid,
+      );
+      final nextRecurringTotal = nextCard.totalMonthlyDueCents;
+      final nextMine = nextRecurringTotal > 0
+          ? share(nextRecurringTotal, card.assigneeUid)
+          : 0;
       plannedBills.add(
         PlannedBill(
           bill: Bill(
@@ -597,6 +759,9 @@ class MonthPlanner {
           isPaidThisMonth: paid,
           boxId: linkedBox?.id ?? card.linkedBoxId,
           boxBalanceCents: myCardBoxBal,
+          fullBoxBalanceCents: rawCardBoxBal,
+          nextMonthShareCents: nextMine,
+          nextMonthFullCents: nextRecurringTotal,
         ),
       );
     }
@@ -702,23 +867,23 @@ class MonthPlanner {
           if (lower == entry.key || lower.contains(entry.key)) {
             final requestedIdx = (entry.value - 1).clamp(0, weekCount - 1);
             for (var i = requestedIdx; i >= 0; i--) {
-              if (!paydayDateForWeek(i).isAfter(dueDate)) {
+              if (paydayDateForWeek(i).isBefore(dueDate)) {
                 return i;
               }
             }
-            return requestedIdx;
+            return 0;
           }
         }
       }
       for (var i = weekCount - 1; i >= 0; i--) {
         if (profile.paydayOfWeek >= 1 && profile.paydayOfWeek <= 7) {
-          if (!paydayDateForWeek(i).isAfter(dueDate)) {
+          if (paydayDateForWeek(i).isBefore(dueDate)) {
             return i;
           }
         } else {
           if (spreadEvenly &&
               (bill.isGoal || bill.isInstallment) &&
-              !calendarWeeks[i].start.isAfter(dueDate)) {
+              calendarWeeks[i].start.isBefore(dueDate)) {
             return i;
           }
           if (calendarWeeks[i].end.isBefore(dueDate)) {
@@ -938,7 +1103,6 @@ class MonthPlanner {
           calendarWeeks.first.start,
         );
 
-        var payWeekIdx = dueIdx;
         bool isInvoiceOpenByWeek(int wIdx) {
           final openDay = line.bill.invoiceOpenDay;
           if (openDay <= 0 || openDay > line.bill.dueDay) {
@@ -953,13 +1117,34 @@ class MonthPlanner {
           return !calendarWeeks[wIdx].end.isBefore(openDate);
         }
 
-        // 1. Current month's bill (only if NOT paid this month, NOT belonging
-        //    to the previous month's final week, and on/after activeStartWeek).
+        int firstOpenWeekFrom(int startIdx, int preferredMaxIdx) {
+          final clampedStart = startIdx.clamp(0, weekCount - 1);
+          final clampedMax =
+              max(clampedStart, preferredMaxIdx).clamp(0, weekCount - 1);
+          for (var w = clampedStart; w <= clampedMax; w++) {
+            if (isInvoiceOpenByWeek(w)) {
+              return w;
+            }
+          }
+          for (var w = clampedMax + 1; w < weekCount; w++) {
+            if (isInvoiceOpenByWeek(w)) {
+              return w;
+            }
+          }
+          return clampedStart;
+        }
+
+        var payWeekIdx = (!line.isPaidThisMonth && isInvoiceOpenByWeek(safeIdx))
+            ? max(safeIdx, activeStartWeek < weekCount ? activeStartWeek : safeIdx)
+            : dueIdx;
+
+        // 1. Current month's bill (only if NOT paid this month and on/after
+        //    activeStartWeek). Even if dueDate fell in the previous month's
+        //    trailing week (e.g. 01/01 while Jan Week 1 starts 04/01), keep it
+        //    visible and actionable in Week 1 if it is still unpaid.
         //    Always target `safeIdx` (week ending strictly BEFORE dueDate) so money
         //    is ready before the due date with zero risk of interest!
-        if (!dueBelongsToPrevMonth &&
-            !line.isPaidThisMonth &&
-            activeStartWeek < weekCount) {
+        if (!line.isPaidThisMonth && activeStartWeek < weekCount) {
           final rawRemaining = line.remainingCents;
           final effectiveDueIdx = max(safeIdx, activeStartWeek);
           final preDueFunded = <int>[
@@ -981,10 +1166,13 @@ class MonthPlanner {
 
           if (remaining == 0) {
             if (rawRemaining == 0) {
-              if (isInvoiceOpenByWeek(activeStartWeek)) {
-                payWeekIdx = activeStartWeek;
-              }
-              separationsPerWeek[effectiveDueIdx].add(
+              // Box is already 100% funded: pay on the earliest open week
+              // starting from activeStartWeek, then begin next-month reserve.
+              payWeekIdx = firstOpenWeekFrom(
+                activeStartWeek,
+                max(safeIdx, dueIdx),
+              );
+              separationsPerWeek[payWeekIdx].add(
                 WeekSeparationItem(
                   label: line.bill.name,
                   amountCents: 0,
@@ -995,8 +1183,8 @@ class MonthPlanner {
                   isVariable: line.bill.isVariable,
                   boxId: line.boxId,
                   billId: line.bill.id,
-                  currentBoxBalanceCents: line.boxBalanceCents,
-                  expectedBoxBalanceCents: line.shareCents,
+                  currentBoxBalanceCents: line.effectiveFullBoxBalanceCents,
+                  expectedBoxBalanceCents: line.fullAmountCents,
                   isAlreadyCovered: true,
                 ),
               );
@@ -1021,11 +1209,22 @@ class MonthPlanner {
                     ? max(0, freeTracker[w])
                     : max(0, freeTracker[w] - minWeekly),
               );
-              currentAlloc = _distributeBalanced(
-                remaining,
-                candidates,
-                capacities,
+              final balanced = Map<int, int>.from(
+                _distributeBalanced(remaining, candidates, capacities),
               );
+              // Mandatory bills (!isGoal) must never vanish just because
+              // minWeekly left zero surplus: assign any uncovered remainder to
+              // the due week so the planner flags belowMinimum instead of
+              // silently hiding the bill.
+              if (!line.bill.isGoal) {
+                final allocated = balanced.values.fold<int>(0, (s, v) => s + v);
+                final shortfall = remaining - allocated;
+                if (shortfall > 0) {
+                  balanced[effectiveDueIdx] =
+                      (balanced[effectiveDueIdx] ?? 0) + shortfall;
+                }
+              }
+              currentAlloc = balanced;
             }
 
             final nonZeroWeeks =
@@ -1033,6 +1232,7 @@ class MonthPlanner {
                   ..sort((a, b) => a.key.compareTo(b.key));
 
             var runningExpected = line.boxBalanceCents;
+            int? completionWeekIdx;
             final fullBillAmount = line.bill.effectiveMonthlyAmountCents;
             final rawFamilyBoxBal =
                 billBoxByBillId[line.bill.id]?.balanceCents ?? 0;
@@ -1068,10 +1268,9 @@ class MonthPlanner {
                 familyRunning = runningExpected;
               }
               freeTracker[entry.key] -= entry.value;
-              if (runningExpected >= line.shareCents &&
-                  isInvoiceOpenByWeek(entry.key) &&
-                  entry.key < payWeekIdx) {
-                payWeekIdx = entry.key;
+              if (completionWeekIdx == null &&
+                  runningExpected >= line.shareCents) {
+                completionWeekIdx = entry.key;
               }
               separationsPerWeek[entry.key].add(
                 WeekSeparationItem(
@@ -1096,9 +1295,33 @@ class MonthPlanner {
                 ),
               );
             }
+            if (completionWeekIdx != null) {
+              // Schedule the payment in the week the caixinha reaches 100%
+              // (or the first open week right after it if invoiceOpenDay is set).
+              payWeekIdx = firstOpenWeekFrom(
+                completionWeekIdx,
+                max(safeIdx, dueIdx),
+              );
+            }
           }
         }
-        duePerWeek[payWeekIdx].add(line);
+        if (!dueBelongsToPrevMonth || !line.isPaidThisMonth) {
+          duePerWeek[payWeekIdx].add(
+            PlannedBill(
+              bill: line.bill,
+              shareCents: line.shareCents,
+              autoDeducted: line.autoDeducted,
+              isPaidThisMonth: line.isPaidThisMonth,
+              boxId: line.boxId,
+              boxBalanceCents: line.boxBalanceCents,
+              fullBoxBalanceCents: line.effectiveFullBoxBalanceCents,
+              nextMonthShareCents: line.nextMonthShareCents,
+              nextMonthFullCents: line.nextMonthFullCents,
+              dueYear: year,
+              dueMonth: month,
+            ),
+          );
+        }
 
         // 2. Next-month reserve (only in funded weeks >= activeStartWeek whose
         //    Sunday ends strictly BEFORE next month's due date!)
@@ -1113,15 +1336,38 @@ class MonthPlanner {
           nextMonthDate.month,
           min(line.bill.dueDay, nextLastDay),
         );
+        // Start reserving for the next month right after the scheduled payment
+        // week (the week where the caixinha reaches 100% and the bill is paid).
+        // If already paid this month, reserving can start immediately.
         final startReserveWeek = max(
           activeStartWeek,
-          (line.isPaidThisMonth || dueBelongsToPrevMonth)
-              ? activeStartWeek
-              : dueIdx + 1,
+          line.isPaidThisMonth ? activeStartWeek : payWeekIdx + 1,
         );
-        final reservePct = family.nextMonthReservePercent.clamp(0, 100);
+        final nextDueInThisMonthIdx = WeekCalendar.weekIndexForDate(
+          calendarWeeks,
+          nextDueDate,
+        );
+        final isNextMonthPaid = line.bill.isPaidFor(
+          nextMonthDate.year,
+          nextMonthDate.month,
+        );
+        final dueInsideCurrentCalendar =
+            nextDueInThisMonthIdx >= 0 &&
+            !isNextMonthPaid &&
+            line.bill.hasNextMonthInstallment;
+        final reservePct =
+            (line.bill.nextMonthReservePercent ??
+                    family.nextMonthReservePercent)
+                .clamp(0, 100);
+        final effectiveReservePct = dueInsideCurrentCalendar
+            ? 100
+            : reservePct;
+        final nextMonthShare = line.effectiveNextMonthShareCents;
         final postDueFunded =
-            (reservePct > 0 && line.bill.hasNextMonthInstallment)
+            (effectiveReservePct > 0 &&
+                nextMonthShare > 0 &&
+                !isNextMonthPaid &&
+                line.bill.hasNextMonthInstallment)
             ? <int>[
                 for (var w = startReserveWeek; w < weekCount; w++)
                   if (netPerWeek[w] > 0 &&
@@ -1129,22 +1375,32 @@ class MonthPlanner {
                     w,
               ]
             : const <int>[];
+        final existingForNext = line.isPaidThisMonth ? line.boxBalanceCents : 0;
+        final existingFamilyForNext = line.isPaidThisMonth
+            ? line.effectiveFullBoxBalanceCents
+            : 0;
+        final fullNextRecurring = line.effectiveNextMonthFullCents;
+        final isSharedNext =
+            line.bill.isShared &&
+            nextMonthShare > 0 &&
+            fullNextRecurring > nextMonthShare;
+        var runningNext = existingForNext;
+        var runningFamilyNext = existingFamilyForNext;
         if (postDueFunded.isNotEmpty) {
-          final existingForNext = line.isPaidThisMonth
-              ? line.boxBalanceCents
-              : 0;
-          final targetNextTotal = (line.shareCents * reservePct / 100).round();
+          final targetNextTotal = (nextMonthShare * effectiveReservePct / 100)
+              .round();
+          final targetFamilyNextTotal =
+              (fullNextRecurring * effectiveReservePct / 100).round();
           final remainingForNext = max(0, targetNextTotal - existingForNext);
           if (remainingForNext > 0) {
             final reserveSlice = _wholeRealCeiling(
               (remainingForNext / postDueFunded.length).round(),
             );
             if (reserveSlice > 0) {
-              var runningNext = existingForNext;
               for (var pos = 0; pos < postDueFunded.length; pos++) {
                 final w = postDueFunded[pos];
-                // REALISTIC INCOME GUARD: only reserve for next month from REAL
-                // surplus above minWeekly so we never break the user's actual budget!
+                // REALISTIC INCOME GUARD: prefer surplus above minWeekly so we
+                // don't squeeze the user's weekly budget unnecessarily.
                 final realSurplus = max(0, freeTracker[w] - minWeekly);
                 final capped = min(reserveSlice, (realSurplus ~/ 100) * 100);
                 final slice = min(
@@ -1154,8 +1410,25 @@ class MonthPlanner {
                 if (slice <= 0) {
                   continue;
                 }
-                final beforeNext = runningNext;
+                final beforeFamilyNext = runningFamilyNext;
                 runningNext += slice;
+                if (isSharedNext) {
+                  if (runningNext >= targetNextTotal) {
+                    runningFamilyNext = max(
+                      runningFamilyNext,
+                      targetFamilyNextTotal,
+                    );
+                  } else {
+                    final familyStep =
+                        (slice * fullNextRecurring / nextMonthShare).round();
+                    runningFamilyNext = min(
+                      targetFamilyNextTotal,
+                      runningFamilyNext + familyStep,
+                    );
+                  }
+                } else {
+                  runningFamilyNext = runningNext;
+                }
                 nextMonthReserveTotal += slice;
                 freeTracker[w] -= slice;
                 separationsPerWeek[w].add(
@@ -1169,9 +1442,9 @@ class MonthPlanner {
                     isVariable: line.bill.isVariable,
                     boxId: line.boxId,
                     billId: line.bill.id,
-                    currentBoxBalanceCents: beforeNext,
-                    expectedBoxBalanceCents: runningNext,
-                    isAlreadyCovered: beforeNext >= runningNext,
+                    currentBoxBalanceCents: beforeFamilyNext,
+                    expectedBoxBalanceCents: runningFamilyNext,
+                    isAlreadyCovered: beforeFamilyNext >= runningFamilyNext,
                   ),
                 );
                 // If the next month's invoice already opens in THIS month
@@ -1195,38 +1468,73 @@ class MonthPlanner {
                         isPaidThisMonth: false,
                         boxId: line.boxId,
                         boxBalanceCents: runningNext,
+                        fullBoxBalanceCents: runningFamilyNext,
+                        dueYear: nextMonthDate.year,
+                        dueMonth: nextMonthDate.month,
                       ),
                     );
                   }
                 }
               }
-              // If nextDueDate (e.g. 01/01) actually falls inside a week of THIS
-              // month (e.g. Dec Week 5: 28/12–03/01) and we didn't already schedule
-              // it earlier via invoiceOpenDay, place it in that exact week!
-              final nextDueInThisMonthIdx = WeekCalendar.weekIndexForDate(
-                calendarWeeks,
-                nextDueDate,
-              );
-              if (nextDueInThisMonthIdx >= 0 &&
-                  runningNext >= line.shareCents &&
-                  !duePerWeek.any(
-                    (list) => list.any(
-                      (d) => d.bill.id == line.bill.id && !d.isPaidThisMonth,
-                    ),
-                  )) {
-                duePerWeek[nextDueInThisMonthIdx].add(
-                  PlannedBill(
-                    bill: line.bill,
-                    shareCents: line.shareCents,
-                    autoDeducted: false,
-                    isPaidThisMonth: false,
-                    boxId: line.boxId,
-                    boxBalanceCents: runningNext,
-                  ),
-                );
-              }
             }
           }
+          // If the bill is literally due inside THIS month's calendar (e.g.
+          // 01/01 inside Dec Week 5: 28/12–03/01) and the minWeekly guard left
+          // it uncovered, still request the missing amount in the last funded
+          // week strictly before nextDueDate so the bill is never forgotten.
+          if (dueInsideCurrentCalendar && runningNext < targetNextTotal) {
+            final gap = targetNextTotal - runningNext;
+            final targetWeek = postDueFunded.last;
+            final beforeFamilyNext = runningFamilyNext;
+            runningNext += gap;
+            runningFamilyNext = max(runningFamilyNext, targetFamilyNextTotal);
+            nextMonthReserveTotal += gap;
+            freeTracker[targetWeek] -= gap;
+            separationsPerWeek[targetWeek].add(
+              WeekSeparationItem(
+                label: line.bill.name,
+                amountCents: gap,
+                dueDay: line.bill.dueDay,
+                partIndex: 1,
+                partTotal: 1,
+                isNextMonthReserve: true,
+                isVariable: line.bill.isVariable,
+                boxId: line.boxId,
+                billId: line.bill.id,
+                currentBoxBalanceCents: beforeFamilyNext,
+                expectedBoxBalanceCents: runningFamilyNext,
+                isAlreadyCovered: beforeFamilyNext >= runningFamilyNext,
+              ),
+            );
+          }
+        }
+        // Always show a pending next-month bill whose due date actually falls
+        // inside a week of THIS month (e.g. 01/01 in Dec Week 5: 28/12–03/01),
+        // even if the box isn't 100% funded yet!
+        if (dueInsideCurrentCalendar &&
+            !duePerWeek.any(
+              (list) => list.any(
+                (d) => d.bill.id == line.bill.id && !d.isPaidThisMonth,
+              ),
+            )) {
+          final targetPayWeek = postDueFunded.isNotEmpty
+              ? postDueFunded.last
+              : (nextDueInThisMonthIdx > activeStartWeek
+                  ? nextDueInThisMonthIdx - 1
+                  : nextDueInThisMonthIdx);
+          duePerWeek[targetPayWeek].add(
+            PlannedBill(
+              bill: line.bill,
+              shareCents: line.shareCents,
+              autoDeducted: false,
+              isPaidThisMonth: false,
+              boxId: line.boxId,
+              boxBalanceCents: runningNext,
+              fullBoxBalanceCents: runningFamilyNext,
+              dueYear: nextMonthDate.year,
+              dueMonth: nextMonthDate.month,
+            ),
+          );
         }
       }
 

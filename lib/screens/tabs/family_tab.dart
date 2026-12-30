@@ -451,12 +451,6 @@ class FamilyTab extends StatelessWidget {
         _RulesCard(
           family: family,
           onEdit: isOwner ? onEditFamily : null,
-          onChangeNextMonthPercent: isOwner
-              ? (pct) => repository.updateNextMonthReservePercent(
-                    familyId: family.id,
-                    percent: pct,
-                  )
-              : null,
         ),
       ],
     );
@@ -718,12 +712,10 @@ class _RulesCard extends StatelessWidget {
   const _RulesCard({
     required this.family,
     this.onEdit,
-    this.onChangeNextMonthPercent,
   });
 
   final Family family;
   final VoidCallback? onEdit;
-  final ValueChanged<int>? onChangeNextMonthPercent;
 
   @override
   Widget build(BuildContext context) {
@@ -764,33 +756,8 @@ class _RulesCard extends StatelessWidget {
             ),
             Divider(height: 24, color: borderOf(context)),
             Text(
-              'Adiantamento do próximo mês',
-              style: const TextStyle(
-                fontWeight: FontWeight.w700,
-                fontSize: 13.8,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              family.nextMonthReservePercent == 0
-                  ? 'Desativado — pagar uma conta não adianta valores do mês seguinte.'
-                  : 'Adiantando ${family.nextMonthReservePercent}% após o vencimento/pagamento.',
+              'A porcentagem para guardar para o próximo mês agora é configurada dentro de cada conta na aba Contas.',
               style: TextStyle(fontSize: 12.2, color: mutedOf(context)),
-            ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                for (final pct in const <int>[0, 25, 50, 100])
-                  ChoiceChip(
-                    label: Text(pct == 0 ? 'Não adiantar (0%)' : '$pct%'),
-                    selected: family.nextMonthReservePercent == pct,
-                    onSelected: onChangeNextMonthPercent == null
-                        ? null
-                        : (_) => onChangeNextMonthPercent!(pct),
-                  ),
-              ],
             ),
           ],
         ),

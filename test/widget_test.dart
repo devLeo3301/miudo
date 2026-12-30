@@ -8,6 +8,7 @@ import 'package:google_fonts/google_fonts.dart';
 
 import 'package:miudo/main.dart';
 import 'package:miudo/models/bill.dart';
+import 'package:miudo/models/box_expense.dart';
 import 'package:miudo/models/credit_card.dart';
 import 'package:miudo/models/family.dart';
 import 'package:miudo/models/family_activity.dart';
@@ -402,6 +403,10 @@ class FakeAuthFamilyRepository implements AuthFamilyRepository {
 
 class FakePlanningRepository implements PlanningRepository {
   @override
+  Stream<List<BoxExpense>> watchBoxExpenses(String familyId) =>
+      Stream<List<BoxExpense>>.value(const <BoxExpense>[]);
+
+  @override
   Future<void> recordBoxExpense({
     required String familyId,
     required SavingBox box,
@@ -612,6 +617,7 @@ class FakePlanningRepository implements PlanningRepository {
     required String monthKey,
     required bool paid,
     bool deductFromBox = true,
+    bool replan = false,
   }) async {
     final list = _bills[familyId];
     if (list == null) {
@@ -639,6 +645,10 @@ class FakePlanningRepository implements PlanningRepository {
       isVariable: bill.isVariable,
       amountInputDay: bill.amountInputDay,
       paidMonths: months.toList(),
+      monthlyAmounts: list[idx].monthlyAmounts,
+      nextMonthReservePercent: list[idx].nextMonthReservePercent,
+      replanVersion:
+          replan ? list[idx].replanVersion + 1 : list[idx].replanVersion,
       createdBy: bill.createdBy,
     );
     if (paid && deductFromBox) {

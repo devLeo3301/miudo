@@ -35,6 +35,7 @@ class PlanSnapshotService {
     MonthlyOverride? override,
     required List<CreditCard> cards,
     required List<FamilyMember> members,
+    List<Bill> bills = const <Bill>[],
   }) {
     final keys = family.memberSplitPercents.keys.toList()..sort();
     final billKeys = (override?.billMaxWeeks.keys.toList() ?? <String>[])
@@ -46,9 +47,11 @@ class PlanSnapshotService {
       ..sort((a, b) => a.id.compareTo(b.id));
     final sortedMembers = List<FamilyMember>.from(members)
       ..sort((a, b) => a.uid.compareTo(b.uid));
+    final sortedBills = List<Bill>.from(bills)
+      ..sort((a, b) => a.id.compareTo(b.id));
     final config = jsonEncode([
       memberIds,
-      2,
+      3,
       family.splitMode,
       [
         for (final key in keys) [key, family.memberSplitPercents[key]],
@@ -71,9 +74,50 @@ class PlanSnapshotService {
             c.id,
             c.dueDay,
             c.closingDay,
-            c.totalMonthlyDueCents,
-            c.purchases.length,
-            c.subscriptions.length,
+            c.assigneeUid,
+            c.currentInvoiceCents,
+            [
+              for (final p in c.purchases)
+                [
+                  p.name,
+                  p.totalAmountCents,
+                  p.installments,
+                  p.currentInstallment,
+                  p.purchaseDay,
+                ],
+            ],
+            [
+              for (final s in c.subscriptions)
+                [s.name, s.amountCents, s.billingDay],
+            ],
+          ],
+      ],
+      [
+        // Bill configuration + replanVersion (deliberately excludes paidMonths
+        // and paidInstallmentsCents so paying inside Plano does not reorganize
+        // the snapshot, while editing a bill or paying early in Contas does).
+        for (final b in sortedBills)
+          [
+            b.id,
+            b.name,
+            b.category.key,
+            b.amountCents,
+            b.dueDay,
+            b.invoiceOpenDay,
+            b.assigneeUid,
+            b.autoDeduct,
+            b.paidWeek,
+            b.isVariable,
+            b.amountInputDay,
+            b.isInstallment,
+            b.isGoal,
+            b.goalMonths,
+            b.goalStartDate,
+            b.goalTargetDate,
+            b.totalDebtCents,
+            b.downPaymentCents,
+            b.nextMonthReservePercent,
+            b.replanVersion,
           ],
       ],
       if (override != null) ...[
@@ -175,6 +219,7 @@ class PlanSnapshotService {
       override: override,
       cards: cards,
       members: members,
+      bills: bills,
     );
     final key = '$year-${month.toString().padLeft(2, '0')}_$revision';
     final cacheKey = '${family.id}/$key';
@@ -245,6 +290,7 @@ class PlanSnapshotService {
           'auto': b.autoDeducted,
           'boxId': b.boxId,
           'balance': b.boxBalanceCents,
+          'fullBalance': b.effectiveFullBoxBalanceCents,
           'paid': b.isPaidThisMonth,
         },
     ],
@@ -271,6 +317,10 @@ class PlanSnapshotService {
           ],
           'boxAmounts': w.boxAmountsById,
           'due': [for (final b in w.billsDue) b.bill.id],
+                'dueMeta': [
+                  for (final b in w.billsDue)
+                    {'id': b.bill.id, if (b.dueYear != null) 'y': b.dueYear, if (b.dueMonth != null) 'm': b.dueMonth},
+                ],
           'seps': [
             for (final s in w.separations)
               {
@@ -331,6 +381,9 @@ class PlanSnapshotService {
           card?.isPaidFor(year, month) ??
           b['paid'] as bool;
       final boxId = b['boxId'] as String;
+      final liveBox = liveBoxes[boxId];
+      final fallbackFull = (b['fullBalance'] as num?)?.toInt() ?? b['balance'] as int;
+      final fullBalance = liveBox?.balanceCents ?? fallbackFull;
       plannedBills[id] = PlannedBill(
         bill: live ?? saved,
         shareCents: b['share'] as int,
@@ -338,11 +391,12 @@ class PlanSnapshotService {
         isPaidThisMonth: paid,
         boxId: boxId,
         boxBalanceCents: _shareBalance(
-          liveBoxes[boxId],
+          liveBox,
           saved.isShared ? b['share'] as int : 0,
           saved.effectiveMonthlyAmountCents,
           b['balance'] as int,
         ),
+        fullBoxBalanceCents: fullBalance,
       );
     }
     final plannedBoxes = <PlannedBox>[];
@@ -387,9 +441,18 @@ class PlanSnapshotService {
         }
         final bill = plannedBills[billId];
         final box = liveBoxes[s['box']];
-        final balance = bill != null
-            ? bill.boxBalanceCents
-            : _shareBalance(box, 0, 0, s['balance'] as int);
+        // Always expose the FULL family box balance in separation items (never 50/50!).
+        // For next-month reserve items, only count the live box balance once the
+        // current month's bill is already paid.
+        final savedBal = s['balance'] as int;
+        final savedExpected = s['expected'] as int;
+        final fullBalance = isNext
+            ? (isPaidNow
+                  ? (liveBoxes[s['box']]?.balanceCents ?? savedBal)
+                  : savedBal)
+            : (bill?.effectiveFullBoxBalanceCents ??
+                  box?.balanceCents ??
+                  savedBal);
         seps.add(
           WeekSeparationItem(
             label: s['label'] as String,
@@ -401,13 +464,9 @@ class PlanSnapshotService {
             isVariable: s['variable'] as bool,
             boxId: s['box'] as String,
             billId: billId,
-            currentBoxBalanceCents: balance,
+            currentBoxBalanceCents: fullBalance,
             expectedBoxBalanceCents:
-                balance +
-                ((s['expected'] as int) - (s['balance'] as int)).clamp(
-                  0,
-                  0x7fffffff,
-                ),
+                fullBalance + (savedExpected - savedBal).clamp(0, 0x7fffffff),
             isAlreadyCovered: s['covered'] as bool,
             isGoal: s['goal'] as bool,
             isInstallment: s['installment'] as bool,
@@ -433,10 +492,44 @@ class PlanSnapshotService {
           boxesCents: amounts[4],
           freeCents: adjFree,
           separations: seps,
-          billsDue: [
-            for (final id in w['due'] as List)
-              if (plannedBills[id] != null) plannedBills[id]!,
-          ],
+          billsDue: () {
+            final metaById = <String, Map<String, dynamic>>{
+              if (w['dueMeta'] is List)
+                for (final entry in w['dueMeta'] as List)
+                  if (entry is Map && entry['id'] is String)
+                    entry['id'] as String: Map<String, dynamic>.from(entry),
+            };
+            return <PlannedBill>[
+              for (final id in w['due'] as List)
+                if (plannedBills[id] != null)
+                  () {
+                    final base = plannedBills[id]!;
+                    final meta = metaById[id];
+                    final dy = (meta?['y'] as num?)?.toInt();
+                    final dm = (meta?['m'] as num?)?.toInt();
+                    if (dy == null && dm == null) return base;
+                    final realYear = dy ?? year;
+                    final realMonth = dm ?? month;
+                    final realPaid =
+                        liveBills[id]?.isPaidFor(realYear, realMonth) ??
+                        liveCards[id]?.isPaidFor(realYear, realMonth) ??
+                        base.isPaidThisMonth;
+                    return PlannedBill(
+                      bill: base.bill,
+                      shareCents: base.shareCents,
+                      autoDeducted: base.autoDeducted,
+                      isPaidThisMonth: realPaid,
+                      boxId: base.boxId,
+                      boxBalanceCents: base.boxBalanceCents,
+                      fullBoxBalanceCents: base.effectiveFullBoxBalanceCents,
+                      nextMonthShareCents: base.nextMonthShareCents,
+                      nextMonthFullCents: base.nextMonthFullCents,
+                      dueYear: realYear,
+                      dueMonth: realMonth,
+                    );
+                  }(),
+            ];
+          }(),
           belowMinimum: !isPast && adjFree < totals[9],
           boxAmountsById: rawBoxAmounts is Map
               ? Map<String, int>.from(rawBoxAmounts)

@@ -9,8 +9,8 @@ import 'package:url_launcher/url_launcher.dart';
 
 /// Current installed app version & build number.
 /// Bump these together with `version:` in `pubspec.yaml` when publishing a new APK.
-const String kAppVersion = '1.3.0';
-const int kAppBuildNumber = 24;
+const String kAppVersion = '1.3.1';
+const int kAppBuildNumber = 28;
 
 /// GitHub repository hosting official APK releases.
 const String kGitHubReleasesRepo = 'devLeo3301/miudo';

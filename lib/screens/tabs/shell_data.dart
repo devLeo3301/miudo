@@ -1,5 +1,6 @@
 import '../../models/plan_deposit.dart';
 import '../../models/bill.dart';
+import '../../models/box_expense.dart';
 import '../../models/credit_card.dart';
 import '../../models/family.dart';
 import '../../models/family_activity.dart';
@@ -20,6 +21,7 @@ class ShellData {
     this.cards = const <CreditCard>[],
     this.incomes = const <IncomeEntry>[],
     this.activities = const <FamilyActivity>[],
+    this.boxExpenses = const <BoxExpense>[],
     this.monthlyOverrides = const <String, MonthlyOverride>{},
     MonthPlan? planOverride,
     this.loadPlans,
@@ -43,6 +45,7 @@ class ShellData {
   final List<CreditCard> cards;
   final List<IncomeEntry> incomes;
   final List<FamilyActivity> activities;
+  final List<BoxExpense> boxExpenses;
   final Map<String, MonthlyOverride> monthlyOverrides;
   final MonthPlan plan;
   final List<PlanDeposit> planDeposits;

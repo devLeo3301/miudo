@@ -5,6 +5,7 @@ import '../../models/family.dart';
 import '../../models/saving_box.dart';
 import '../../services/auth_family_service.dart';
 import '../../services/planning_service.dart';
+import '../../theme/miudo_theme.dart';
 import '../../utils/currency_utils.dart';
 import '../../utils/week_calendar.dart';
 import '../../widgets/common.dart';
@@ -638,28 +639,58 @@ class _CardsTabState extends State<CardsTab> {
         ? 0
         : _activeIndex.clamp(0, cards.length - 1);
     final activeCard = cards.isEmpty ? null : cards[safeIndex];
+    final totalOpenInvoicesCents = cards.fold<int>(
+      0,
+      (sum, c) =>
+          sum +
+          (c.isPaidFor(owner.year, owner.month)
+              ? 0
+              : c.dueCentsForMonth(
+                  isCurrentMonth: true,
+                  todayDay: DateTime.now().day,
+                )),
+    );
 
     return TabPage(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(4, 4, 4, 14),
+          padding: const EdgeInsets.fromLTRB(4, 4, 4, 16),
           child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              const Expanded(
-                child: Text(
-                  'Cartões',
-                  style: TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -0.5,
-                  ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Cartões',
+                      style: TextStyle(
+                        fontSize: 26,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.7,
+                      ),
+                    ),
+                    if (cards.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        '${cards.length} ${cards.length == 1 ? 'cartão' : 'cartões'}'
+                        '${totalOpenInvoicesCents > 0 ? ' • ${CurrencyUtils.formatCents(totalOpenInvoicesCents)} em aberto' : ' • Faturas quitadas'}',
+                        style: TextStyle(
+                          fontSize: 12.6,
+                          fontWeight: FontWeight.w500,
+                          color: mutedOf(context),
+                          fontFeatures: kTabularFigures,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
               FilledButton.icon(
                 key: const ValueKey('add_card_button'),
                 style: FilledButton.styleFrom(
-                  minimumSize: const Size(0, 40),
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  minimumSize: const Size(0, 42),
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
                 ),
                 onPressed: () => _openCardForm(),
                 icon: const Icon(Icons.add_rounded, size: 18),
@@ -672,44 +703,57 @@ class _CardsTabState extends State<CardsTab> {
           EmptyStateCard(
             icon: Icons.credit_card_rounded,
             title: 'Nenhum cartão cadastrado',
-            message: 'Crie seu primeiro cartão com nome e limite. Depois você adiciona compras, assinaturas, validade e vencimento.',
+            message:
+                'Crie seu primeiro cartão com nome e limite. Depois você adiciona compras, assinaturas, validade e vencimento.',
             actionLabel: 'Adicionar cartão',
             onAction: () => _openCardForm(),
           )
         else ...[
-          // Tabs por cartão
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                for (var i = 0; i < cards.length; i++) ...[
-                  if (i > 0) const SizedBox(width: 8),
-                  ChoiceChip(
-                    label: Text(cards[i].name),
-                    selected: i == safeIndex,
-                    onSelected: (_) => _selectCard(i),
-                  ),
+          if (cards.length > 1) ...[
+            // Seletor rápido por cartão
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (var i = 0; i < cards.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 8),
+                    _CardSelectorPill(
+                      label: cards[i].name,
+                      dotColor: _VisualCreditCard.accentDotAt(i),
+                      selected: i == safeIndex,
+                      onTap: () => _selectCard(i),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
-          const SizedBox(height: 16),
+            const SizedBox(height: 16),
+          ],
 
           // Carrossel arrastável de cartões visuais
           SizedBox(
-            height: 204,
+            height: 214,
             child: PageView.builder(
               controller: _pageController,
               itemCount: cards.length,
               onPageChanged: (i) => setState(() => _activeIndex = i),
               itemBuilder: (context, index) {
                 final card = cards[index];
-                return Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                final isSelected = index == safeIndex;
+                return AnimatedPadding(
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOutCubic,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: isSelected ? 0 : 6,
+                  ),
                   child: _VisualCreditCard(
                     card: card,
                     colorIndex: index,
                     isPaid: card.isPaidFor(owner.year, owner.month),
+                    ownerName: card.isShared
+                        ? 'Família'
+                        : widget.data.memberName(card.assigneeUid),
                     onTap: () => _openCardForm(card: card),
                   ),
                 );
@@ -717,21 +761,22 @@ class _CardsTabState extends State<CardsTab> {
             ),
           ),
           if (cards.length > 1) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 for (var i = 0; i < cards.length; i++)
                   AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
+                    duration: const Duration(milliseconds: 220),
+                    curve: Curves.easeOutCubic,
                     margin: const EdgeInsets.symmetric(horizontal: 3),
-                    width: i == safeIndex ? 18 : 6,
+                    width: i == safeIndex ? 22 : 6,
                     height: 6,
                     decoration: BoxDecoration(
                       color: i == safeIndex
-                          ? accentOf(context)
+                          ? MiudoColors.violetGlow
                           : borderOf(context),
-                      borderRadius: BorderRadius.circular(99),
+                      borderRadius: BorderRadius.circular(MiudoRadii.pill),
                     ),
                   ),
               ],
@@ -740,66 +785,44 @@ class _CardsTabState extends State<CardsTab> {
           const SizedBox(height: 18),
 
           if (activeCard != null) ...[
-            // Ações rápidas do cartão selecionado
+            // Barra de ações rápidas em linha única (estilo fintech)
             Row(
               children: [
                 Expanded(
-                  child: FilledButton.tonalIcon(
-                    style: FilledButton.styleFrom(
-                      minimumSize: const Size(0, 42),
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                    ),
-                    onPressed: () => _openAddPurchase(activeCard),
-                    icon: const Icon(Icons.shopping_bag_outlined, size: 17),
-                    label: const Text('Compra', style: TextStyle(fontSize: 13)),
+                  child: _QuickCardAction(
+                    icon: Icons.shopping_bag_outlined,
+                    label: 'Compra',
+                    onTap: () => _openAddPurchase(activeCard),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 10),
                 Expanded(
-                  child: FilledButton.tonalIcon(
-                    style: FilledButton.styleFrom(
-                      minimumSize: const Size(0, 42),
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                    ),
-                    onPressed: () => _openAddSubscription(activeCard),
-                    icon: const Icon(Icons.autorenew_rounded, size: 17),
-                    label: const Text(
-                      'Assinatura',
-                      style: TextStyle(fontSize: 13),
-                    ),
+                  child: _QuickCardAction(
+                    icon: Icons.autorenew_rounded,
+                    label: 'Assinatura',
+                    onTap: () => _openAddSubscription(activeCard),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 10),
                 Expanded(
-                  child: OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(0, 42),
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                    ),
-                    onPressed: () => _openCardForm(card: activeCard),
-                    icon: const Icon(Icons.tune_rounded, size: 17),
-                    label: const Text(
-                      'Ajustar',
-                      style: TextStyle(fontSize: 13),
-                    ),
+                  child: _QuickCardAction(
+                    key: const ValueKey('add_limit_from_box_button'),
+                    icon: Icons.add_card_rounded,
+                    label: 'Limite',
+                    onTap: () => _openIncreaseLimit(activeCard),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _QuickCardAction(
+                    icon: Icons.tune_rounded,
+                    label: 'Ajustar',
+                    onTap: () => _openCardForm(card: activeCard),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
-            OutlinedButton.icon(
-              key: const ValueKey('add_limit_from_box_button'),
-              style: OutlinedButton.styleFrom(
-                minimumSize: const Size(double.infinity, 40),
-              ),
-              onPressed: () => _openIncreaseLimit(activeCard),
-              icon: const Icon(Icons.add_card_rounded, size: 17),
-              label: const Text(
-                'Aumentar limite (banco ou caixinha)',
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-              ),
-            ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 18),
 
             _ActiveCardManagementPanel(
               card: activeCard,
@@ -831,130 +854,445 @@ class _CardsTabState extends State<CardsTab> {
   }
 }
 
+class _CardSelectorPill extends StatelessWidget {
+  const _CardSelectorPill({
+    required this.label,
+    required this.dotColor,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final Color dotColor;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = isDarkOf(context);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(MiudoRadii.pill),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        decoration: BoxDecoration(
+          color: selected
+              ? (isDark
+                    ? MiudoColors.violetGlow.withValues(alpha: 0.22)
+                    : MiudoColors.emerald.withValues(alpha: 0.12))
+              : panelOf(context),
+          borderRadius: BorderRadius.circular(MiudoRadii.pill),
+          border: Border.all(
+            color: selected
+                ? (isDark ? const Color(0xFF8B5CF6) : MiudoColors.emerald)
+                : borderOf(context),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(
+                color: dotColor,
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                color: selected
+                    ? (isDark ? Colors.white : MiudoColors.emeraldDeep)
+                    : mutedOf(context),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _QuickCardAction extends StatelessWidget {
+  const _QuickCardAction({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = isDarkOf(context);
+    return Material(
+      color: isDark ? MiudoColors.cardDark : MiudoColors.cardLight,
+      borderRadius: BorderRadius.circular(MiudoRadii.md),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(MiudoRadii.md),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(MiudoRadii.md),
+            border: Border.all(color: borderOf(context)),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: primarySoftOf(context),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(icon, size: 19, color: accentOf(context)),
+              ),
+              const SizedBox(height: 7),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12.2,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CardBackdropPainter extends CustomPainter {
+  const _CardBackdropPainter({required this.glowColor});
+
+  final Color glowColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final glowPaint = Paint()
+      ..shader = RadialGradient(
+        center: const Alignment(0.85, -0.7),
+        radius: 1.0,
+        colors: [
+          glowColor.withValues(alpha: 0.42),
+          glowColor.withValues(alpha: 0.0),
+        ],
+      ).createShader(Offset.zero & size);
+    canvas.drawRect(Offset.zero & size, glowPaint);
+
+    final ringPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2
+      ..color = Colors.white.withValues(alpha: 0.10);
+    canvas.drawCircle(
+      Offset(size.width * 0.92, size.height * 0.18),
+      size.height * 0.56,
+      ringPaint,
+    );
+    canvas.drawCircle(
+      Offset(size.width * 0.92, size.height * 0.18),
+      size.height * 0.82,
+      ringPaint..color = Colors.white.withValues(alpha: 0.05),
+    );
+
+    final subtleBottomGlow = Paint()
+      ..shader = RadialGradient(
+        center: const Alignment(-0.8, 1.1),
+        radius: 0.9,
+        colors: [
+          Colors.white.withValues(alpha: 0.08),
+          Colors.white.withValues(alpha: 0.0),
+        ],
+      ).createShader(Offset.zero & size);
+    canvas.drawRect(Offset.zero & size, subtleBottomGlow);
+  }
+
+  @override
+  bool shouldRepaint(covariant _CardBackdropPainter oldDelegate) =>
+      oldDelegate.glowColor != glowColor;
+}
+
 class _VisualCreditCard extends StatelessWidget {
   const _VisualCreditCard({
     required this.card,
     required this.colorIndex,
     required this.isPaid,
+    required this.ownerName,
     required this.onTap,
   });
 
   final CreditCard card;
   final int colorIndex;
   final bool isPaid;
+  final String ownerName;
   final VoidCallback onTap;
 
-  static const _palettes = <List<Color>>[
-    [Color(0xFF141821), Color(0xFF141821)],
-    [Color(0xFF3730A3), Color(0xFF3730A3)],
-    [Color(0xFF334155), Color(0xFF334155)],
-    [Color(0xFF1E293B), Color(0xFF1E293B)],
+  static const _palettes = <({List<Color> bg, Color glow, Color dot})>[
+    (
+      bg: [Color(0xFF2D1B69), Color(0xFF17102E), Color(0xFF4C1D95)],
+      glow: Color(0xFF8B5CF6),
+      dot: Color(0xFFA78BFA),
+    ),
+    (
+      bg: [Color(0xFF1E1338), Color(0xFF0E091E), Color(0xFF312E81)],
+      glow: Color(0xFF6366F1),
+      dot: Color(0xFF818CF8),
+    ),
+    (
+      bg: [Color(0xFF172536), Color(0xFF0D1321), Color(0xFF2E1A5E)],
+      glow: Color(0xFF38BDF8),
+      dot: Color(0xFF38BDF8),
+    ),
+    (
+      bg: [Color(0xFF2B133D), Color(0xFF140A20), Color(0xFF581C87)],
+      glow: Color(0xFFC084FC),
+      dot: Color(0xFFD8B4FE),
+    ),
   ];
+
+  static Color accentDotAt(int index) =>
+      _palettes[index % _palettes.length].dot;
 
   @override
   Widget build(BuildContext context) {
-    final colors = _palettes[colorIndex % _palettes.length];
+    final palette = _palettes[colorIndex % _palettes.length];
     final last4 = card.last4.isEmpty ? '••••' : card.last4;
+    final hasLimit = card.limitCents > 0;
+    final limitRatio = hasLimit ? card.limitUtilization.clamp(0.0, 1.0) : 0.0;
+    final isOverLimit = card.isOverLimit;
 
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.all(22),
+        clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
-          color: colors.first,
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(MiudoRadii.lg),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: palette.bg,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: palette.glow.withValues(alpha: 0.22),
+              blurRadius: 20,
+              offset: const Offset(0, 10),
+            ),
+          ],
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        child: Stack(
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    card.name,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.3,
-                    ),
-                  ),
-                ),
-                if (isPaid)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFA5B4FC).withValues(alpha: 0.2),
-                      borderRadius: BorderRadius.circular(99),
-                    ),
-                    child: const Text(
-                      'Paga',
-                      style: TextStyle(
-                        color: Color(0xFFC7D2FE),
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
+            Positioned.fill(
+              child: CustomPaint(
+                painter: _CardBackdropPainter(glowColor: palette.glow),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(22, 20, 22, 18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Row(
+                    children: [
+                      // Minimal metallic chip
+                      Container(
+                        width: 30,
+                        height: 22,
+                        margin: const EdgeInsets.only(right: 10),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(5),
+                          gradient: LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [
+                              const Color(0xFFE9D5FF).withValues(alpha: 0.85),
+                              const Color(0xFFA78BFA).withValues(alpha: 0.45),
+                            ],
+                          ),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.35),
+                            width: 0.8,
+                          ),
+                        ),
                       ),
-                    ),
-                  )
-                else
-                  Icon(
-                    Icons.contactless_outlined,
-                    color: Colors.white.withValues(alpha: 0.7),
-                    size: 22,
+                      Expanded(
+                        child: Text(
+                          card.name,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 17.5,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.3,
+                          ),
+                        ),
+                      ),
+                      if (isPaid)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: MiudoColors.positiveDark.withValues(
+                              alpha: 0.22,
+                            ),
+                            borderRadius: BorderRadius.circular(
+                              MiudoRadii.pill,
+                            ),
+                            border: Border.all(
+                              color: MiudoColors.positiveDark.withValues(
+                                alpha: 0.45,
+                              ),
+                            ),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.check_circle_rounded,
+                                size: 12.5,
+                                color: MiudoColors.positiveDark,
+                              ),
+                              SizedBox(width: 4),
+                              Text(
+                                'Paga',
+                                style: TextStyle(
+                                  color: MiudoColors.positiveDark,
+                                  fontSize: 11.2,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      else if (isOverLimit)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: MiudoColors.dangerDark.withValues(
+                              alpha: 0.22,
+                            ),
+                            borderRadius: BorderRadius.circular(
+                              MiudoRadii.pill,
+                            ),
+                          ),
+                          child: const Text(
+                            'Excedido',
+                            style: TextStyle(
+                              color: MiudoColors.dangerDark,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        )
+                      else
+                        Icon(
+                          Icons.contactless_outlined,
+                          color: Colors.white.withValues(alpha: 0.72),
+                          size: 21,
+                        ),
+                    ],
                   ),
-              ],
-            ),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'FATURA DO MÊS',
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.6),
-                    fontSize: 10.5,
-                    letterSpacing: 1.1,
-                    fontWeight: FontWeight.w700,
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'FATURA ATUAL • $ownerName'.toUpperCase(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.64),
+                          fontSize: 10.2,
+                          letterSpacing: 1.0,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          CurrencyUtils.formatCents(card.totalMonthlyDueCents),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 30,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.9,
+                            fontFeatures: kTabularFigures,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  CurrencyUtils.formatCents(card.totalMonthlyDueCents),
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 28,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -0.8,
-                    fontFeatures: [FontFeature.tabularFigures()],
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            '•••• $last4${card.expiry.isNotEmpty ? '   ${card.expiry}' : ''}',
+                            style: TextStyle(
+                              color: Colors.white.withValues(alpha: 0.84),
+                              fontSize: 12.6,
+                              letterSpacing: 1.0,
+                              fontWeight: FontWeight.w600,
+                              fontFeatures: kTabularFigures,
+                            ),
+                          ),
+                          Text(
+                            'Fecha ${card.closingDay} • Vence ${card.dueDay}',
+                            style: TextStyle(
+                              color: Colors.white.withValues(alpha: 0.78),
+                              fontSize: 11.6,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (hasLimit) ...[
+                        const SizedBox(height: 10),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(MiudoRadii.pill),
+                          child: LinearProgressIndicator(
+                            value: limitRatio,
+                            minHeight: 3.5,
+                            backgroundColor: Colors.white.withValues(
+                              alpha: 0.16,
+                            ),
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                              isOverLimit
+                                  ? MiudoColors.dangerDark
+                                  : (limitRatio >= 0.8
+                                        ? MiudoColors.goldAccent
+                                        : MiudoColors.emeraldBright),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
-                ),
-              ],
-            ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  '•••• $last4${card.expiry.isNotEmpty ? '   VAL ${card.expiry}' : ''}',
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.8),
-                    fontSize: 12.8,
-                    letterSpacing: 1.0,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                Text(
-                  'Vence dia ${card.dueDay}',
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.78),
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
           ],
         ),
@@ -994,15 +1332,49 @@ class _ActiveCardManagementPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final invoiceDueCents = card.dueCentsForMonth(
+    final owner = WeekCalendar.ownerMonthOf(DateTime.now());
+    final todayDay = DateTime.now().day;
+    final displayCard = monthOffset > 0
+        ? card.projectForMonthOffset(
+            monthOffset,
+            todayDay: todayDay,
+            currentMonthPaid: card.isPaidFor(owner.year, owner.month),
+          )
+        : card;
+    final invoiceDueCents = displayCard.dueCentsForMonth(
       isCurrentMonth: isCurrentMonth,
-      todayDay: DateTime.now().day,
+      todayDay: todayDay,
     );
     final hasLimit = card.limitCents > 0;
     final limitRatio = hasLimit ? card.limitUtilization : null;
     final isOverLimit = card.isOverLimit;
     final availableCents = card.availableLimitCents;
     final monthLabel = '${kMonthNamesPt[invoiceMonth - 1]} $invoiceYear';
+    final boxProgress = invoiceDueCents > 0
+        ? (savedCents / invoiceDueCents).clamp(0.0, 1.0)
+        : (savedCents > 0 ? 1.0 : 0.0);
+    final accent = accentOf(context);
+    final muted = mutedOf(context);
+    final positive = positiveColorOf(context);
+    final warn = warnColorOf(context);
+    final danger = dangerColorOf(context);
+    final isDark = isDarkOf(context);
+
+    final statusColor = isPaid
+        ? positive
+        : (monthOffset > 0 ? accent : (isOverLimit ? danger : warn));
+    final statusText = isPaid
+        ? 'Paga'
+        : (monthOffset > 0 ? 'Previsão' : (isOverLimit ? 'Acima do limite' : 'Em aberto'));
+
+    final purchasesSubtotal = displayCard.purchases.fold<int>(
+      0,
+      (sum, p) => sum + p.monthlyAmountCents,
+    );
+    final subsSubtotal = card.subscriptions.fold<int>(
+      0,
+      (sum, s) => sum + s.amountCents,
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1011,188 +1383,304 @@ class _ActiveCardManagementPanel extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.all(20),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
-                  children: [
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () => onShiftMonth(-1),
-                      icon: const Icon(Icons.chevron_left_rounded),
-                    ),
-                    Expanded(
-                      child: Column(
-                        children: [
-                          Text(
-                            'Fatura de $monthLabel',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                          Text(
-                            CurrencyUtils.formatCents(invoiceDueCents),
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 22,
-                              fontWeight: FontWeight.w800,
-                              color: accentOf(context),
-                              fontFeatures: const [
-                                FontFeature.tabularFigures(),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () => onShiftMonth(1),
-                      icon: const Icon(Icons.chevron_right_rounded),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  'Fecha dia ${card.closingDay} • Vence dia ${card.dueDay} • $ownerName',
-                  style: TextStyle(fontSize: 12.4, color: mutedOf(context)),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Caixinha do cartão: ${CurrencyUtils.formatCents(savedCents)} guardado',
-                  style: const TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w700,
+                // Seletor de mês em cápsula
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 6,
                   ),
-                ),
-                if (limitRatio != null) ...[
-                  const SizedBox(height: 14),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(99),
-                    child: LinearProgressIndicator(
-                      value: limitRatio.toDouble(),
-                      minHeight: 6,
-                      backgroundColor: borderOf(context),
-                      color: isOverLimit
-                          ? dangerColorOf(context)
-                          : (limitRatio >= 0.8 ? warnColorOf(context) : null),
-                    ),
+                  decoration: BoxDecoration(
+                    color: panelOf(context),
+                    borderRadius: BorderRadius.circular(MiudoRadii.pill),
+                    border: Border.all(color: borderOf(context)),
                   ),
-                  const SizedBox(height: 6),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  child: Row(
                     children: [
-                      Text(
-                        '${(limitRatio * 100).round()}% do limite usado',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: isOverLimit ? FontWeight.w700 : null,
-                          color: isOverLimit
-                              ? dangerColorOf(context)
-                              : mutedOf(context),
-                          fontFeatures: kTabularFigures,
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => onShiftMonth(-1),
+                        icon: const Icon(Icons.chevron_left_rounded, size: 20),
+                      ),
+                      Expanded(
+                        child: Text(
+                          'Fatura de $monthLabel',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: 13.6,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
-                      Text(
-                        isOverLimit
-                            ? 'Limite excedido'
-                            : 'Disponível: ${CurrencyUtils.formatCents(availableCents)}',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: isOverLimit
-                              ? dangerColorOf(context)
-                              : positiveColorOf(context),
-                          fontFeatures: kTabularFigures,
-                        ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => onShiftMonth(1),
+                        icon: const Icon(Icons.chevron_right_rounded, size: 20),
                       ),
                     ],
                   ),
-                ],
-                const SizedBox(height: 14),
-                FilledButton.tonalIcon(
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size.fromHeight(44),
-                  ),
-                  onPressed: onTogglePaid,
-                  icon: Icon(
-                    isPaid ? Icons.check_circle_rounded : Icons.check_rounded,
-                    size: 18,
-                  ),
-                  label: Text(
-                    isPaid
-                        ? 'Fatura de ${kMonthNamesPt[invoiceMonth - 1]} paga (desfazer)'
-                        : 'Marcar fatura de ${kMonthNamesPt[invoiceMonth - 1]} como paga',
-                  ),
                 ),
+                const SizedBox(height: 18),
+
+                // Valor da fatura + status pill
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          CurrencyUtils.formatCents(invoiceDueCents),
+                          style: const TextStyle(
+                            fontSize: 32,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -1.0,
+                            fontFeatures: kTabularFigures,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: statusColor.withValues(
+                          alpha: isDark ? 0.16 : 0.12,
+                        ),
+                        borderRadius: BorderRadius.circular(MiudoRadii.pill),
+                      ),
+                      child: Text(
+                        statusText,
+                        style: TextStyle(
+                          fontSize: 11.6,
+                          fontWeight: FontWeight.w700,
+                          color: statusColor,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+
+                // Metadados em 3 mini-blocos limpos
+                Row(
+                  children: [
+                    Expanded(
+                      child: _CardMetaTile(
+                        label: 'Fechamento',
+                        value: 'Dia ${card.closingDay}',
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _CardMetaTile(
+                        label: 'Vencimento',
+                        value: 'Dia ${card.dueDay}',
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _CardMetaTile(
+                        label: 'Titular',
+                        value: ownerName,
+                      ),
+                    ),
+                  ],
+                ),
+
+                if (monthOffset > 0) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 9,
+                    ),
+                    decoration: BoxDecoration(
+                      color: primarySoftOf(context),
+                      borderRadius: BorderRadius.circular(MiudoRadii.sm),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.auto_graph_rounded,
+                          size: 16,
+                          color: accent,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            monthOffset == 1 && card.isClosedForDay(todayDay)
+                                ? 'Previsão: compras pós-fechamento, assinaturas e parcelas ativas.'
+                                : 'Previsão: apenas assinaturas e parcelas ativas (compras à vista não se repetem).',
+                            style: TextStyle(
+                              fontSize: 11.6,
+                              fontWeight: FontWeight.w500,
+                              color: isDark
+                                  ? MiudoColors.textPrimaryDark.withValues(
+                                      alpha: 0.85,
+                                    )
+                                  : MiudoColors.emeraldDeep,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+
+                const SizedBox(height: 16),
+                // Progresso da caixinha do cartão
+                _MetricProgressBlock(
+                  label: 'Caixinha do cartão',
+                  trailing:
+                      '${CurrencyUtils.formatCents(savedCents)}'
+                      '${invoiceDueCents > 0 ? ' de ${CurrencyUtils.formatCents(invoiceDueCents)}' : ''}',
+                  progress: boxProgress,
+                  color: boxProgress >= 1.0 && invoiceDueCents > 0
+                      ? positive
+                      : accent,
+                ),
+
+                if (limitRatio != null) ...[
+                  const SizedBox(height: 14),
+                  _MetricProgressBlock(
+                    label: 'Limite usado (${(limitRatio * 100).round()}%)',
+                    trailing: isOverLimit
+                        ? 'Limite excedido'
+                        : 'Disponível: ${CurrencyUtils.formatCents(availableCents)}',
+                    progress: limitRatio.toDouble().clamp(0.0, 1.0),
+                    color: isOverLimit
+                        ? danger
+                        : (limitRatio >= 0.8 ? warn : MiudoColors.violetGlow),
+                    trailingColor: isOverLimit ? danger : positive,
+                  ),
+                ],
+
+                const SizedBox(height: 18),
+                if (isPaid)
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(46),
+                      foregroundColor: positive,
+                      side: BorderSide(
+                        color: positive.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    onPressed: onTogglePaid,
+                    icon: const Icon(Icons.check_circle_rounded, size: 18),
+                    label: Text(
+                      'Fatura de ${kMonthNamesPt[invoiceMonth - 1]} paga • Desfazer',
+                    ),
+                  )
+                else
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(46),
+                    ),
+                    onPressed: onTogglePaid,
+                    icon: const Icon(Icons.check_rounded, size: 18),
+                    label: Text(
+                      'Marcar fatura de ${kMonthNamesPt[invoiceMonth - 1]} como paga',
+                    ),
+                  ),
               ],
             ),
           ),
         ),
-        if (card.purchases.isNotEmpty) ...[
-          const SizedBox(height: 16),
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 4),
-            child: Text(
-              'Compras no cartão',
-              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
-            ),
+        if (displayCard.purchases.isNotEmpty) ...[
+          const SizedBox(height: 20),
+          _CardSectionHeader(
+            title: monthOffset > 0
+                ? 'Compras nesta fatura'
+                : 'Compras no cartão',
+            count: displayCard.purchases.length,
+            totalCents: purchasesSubtotal,
           ),
           const SizedBox(height: 8),
           Card(
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
               child: Column(
                 children: [
-                  for (var i = 0; i < card.purchases.length; i++) ...[
+                  for (var i = 0; i < displayCard.purchases.length; i++) ...[
                     if (i > 0) Divider(height: 1, color: borderOf(context)),
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 12),
                       child: Row(
                         children: [
+                          Container(
+                            width: 38,
+                            height: 38,
+                            margin: const EdgeInsets.only(right: 12),
+                            decoration: BoxDecoration(
+                              color: displayCard.purchases[i].isInstallment
+                                  ? MiudoColors.billBlue.withValues(
+                                      alpha: isDark ? 0.16 : 0.10,
+                                    )
+                                  : primarySoftOf(context),
+                              borderRadius: BorderRadius.circular(
+                                MiudoRadii.sm,
+                              ),
+                            ),
+                            child: Icon(
+                              displayCard.purchases[i].isInstallment
+                                  ? Icons.credit_score_rounded
+                                  : Icons.shopping_bag_outlined,
+                              size: 18,
+                              color: displayCard.purchases[i].isInstallment
+                                  ? MiudoColors.billBlue
+                                  : accent,
+                            ),
+                          ),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  card.purchases[i].name,
+                                  displayCard.purchases[i].name,
+                                  overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
                                     fontWeight: FontWeight.w600,
                                     fontSize: 14.2,
                                   ),
                                 ),
+                                const SizedBox(height: 2),
                                 Text(
-                                  card.purchases[i].isInstallment
-                                      ? 'Parcelada ${card.purchases[i].currentInstallment}/${card.purchases[i].installments} • total ${CurrencyUtils.formatCents(card.purchases[i].totalAmountCents)}'
-                                      : 'À vista • dia ${card.purchases[i].purchaseDay}',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: mutedOf(context),
-                                  ),
+                                  displayCard.purchases[i].isInstallment
+                                      ? 'Parcela ${displayCard.purchases[i].currentInstallment}/${displayCard.purchases[i].installments} • total ${CurrencyUtils.formatCents(displayCard.purchases[i].totalAmountCents)}'
+                                      : 'À vista • dia ${displayCard.purchases[i].purchaseDay}',
+                                  style: TextStyle(fontSize: 12, color: muted),
                                 ),
                               ],
                             ),
                           ),
+                          const SizedBox(width: 8),
                           Text(
                             CurrencyUtils.formatCents(
-                              card.purchases[i].monthlyAmountCents,
+                              displayCard.purchases[i].monthlyAmountCents,
                             ),
                             style: const TextStyle(
                               fontWeight: FontWeight.w700,
                               fontSize: 14.2,
-                              fontFeatures: [FontFeature.tabularFigures()],
+                              fontFeatures: kTabularFigures,
                             ),
                           ),
-                          IconButton(
-                            visualDensity: VisualDensity.compact,
-                            onPressed: () => onRemovePurchase(i),
-                            icon: Icon(
-                              Icons.close_rounded,
-                              size: 18,
-                              color: mutedOf(context),
+                          if (monthOffset <= 0)
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () => onRemovePurchase(i),
+                              icon: Icon(
+                                Icons.close_rounded,
+                                size: 17,
+                                color: muted,
+                              ),
                             ),
-                          ),
                         ],
                       ),
                     ),
@@ -1203,18 +1691,16 @@ class _ActiveCardManagementPanel extends StatelessWidget {
           ),
         ],
         if (card.subscriptions.isNotEmpty) ...[
-          const SizedBox(height: 16),
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 4),
-            child: Text(
-              'Assinaturas',
-              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
-            ),
+          const SizedBox(height: 20),
+          _CardSectionHeader(
+            title: 'Assinaturas recorrentes',
+            count: card.subscriptions.length,
+            totalCents: subsSubtotal,
           ),
           const SizedBox(height: 8),
           Card(
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
               child: Column(
                 children: [
                   for (var i = 0; i < card.subscriptions.length; i++) ...[
@@ -1223,27 +1709,43 @@ class _ActiveCardManagementPanel extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(vertical: 12),
                       child: Row(
                         children: [
+                          Container(
+                            width: 38,
+                            height: 38,
+                            margin: const EdgeInsets.only(right: 12),
+                            decoration: BoxDecoration(
+                              color: primarySoftOf(context),
+                              borderRadius: BorderRadius.circular(
+                                MiudoRadii.sm,
+                              ),
+                            ),
+                            child: Icon(
+                              Icons.autorenew_rounded,
+                              size: 18,
+                              color: accent,
+                            ),
+                          ),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
                                   card.subscriptions[i].name,
+                                  overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
                                     fontWeight: FontWeight.w600,
                                     fontSize: 14.2,
                                   ),
                                 ),
+                                const SizedBox(height: 2),
                                 Text(
                                   'Cobra todo dia ${card.subscriptions[i].billingDay}',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: mutedOf(context),
-                                  ),
+                                  style: TextStyle(fontSize: 12, color: muted),
                                 ),
                               ],
                             ),
                           ),
+                          const SizedBox(width: 8),
                           Text(
                             CurrencyUtils.formatCents(
                               card.subscriptions[i].amountCents,
@@ -1251,7 +1753,7 @@ class _ActiveCardManagementPanel extends StatelessWidget {
                             style: const TextStyle(
                               fontWeight: FontWeight.w700,
                               fontSize: 14.2,
-                              fontFeatures: [FontFeature.tabularFigures()],
+                              fontFeatures: kTabularFigures,
                             ),
                           ),
                           IconButton(
@@ -1259,8 +1761,8 @@ class _ActiveCardManagementPanel extends StatelessWidget {
                             onPressed: () => onRemoveSubscription(i),
                             icon: Icon(
                               Icons.close_rounded,
-                              size: 18,
-                              color: mutedOf(context),
+                              size: 17,
+                              color: muted,
                             ),
                           ),
                         ],
@@ -1273,6 +1775,149 @@ class _ActiveCardManagementPanel extends StatelessWidget {
           ),
         ],
       ],
+    );
+  }
+}
+
+class _CardMetaTile extends StatelessWidget {
+  const _CardMetaTile({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+      decoration: BoxDecoration(
+        color: panelOf(context),
+        borderRadius: BorderRadius.circular(MiudoRadii.sm),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 10.6,
+              fontWeight: FontWeight.w600,
+              color: mutedOf(context),
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 12.8,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MetricProgressBlock extends StatelessWidget {
+  const _MetricProgressBlock({
+    required this.label,
+    required this.trailing,
+    required this.progress,
+    required this.color,
+    this.trailingColor,
+  });
+
+  final String label;
+  final String trailing;
+  final double progress;
+  final Color color;
+  final Color? trailingColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                label,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.2,
+                  fontWeight: FontWeight.w600,
+                  color: mutedOf(context),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              trailing,
+              style: TextStyle(
+                fontSize: 12.2,
+                fontWeight: FontWeight.w700,
+                color: trailingColor,
+                fontFeatures: kTabularFigures,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 7),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(MiudoRadii.pill),
+          child: LinearProgressIndicator(
+            value: progress,
+            minHeight: 7,
+            backgroundColor: borderOf(context).withValues(alpha: 0.55),
+            valueColor: AlwaysStoppedAnimation<Color>(color),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _CardSectionHeader extends StatelessWidget {
+  const _CardSectionHeader({
+    required this.title,
+    required this.count,
+    required this.totalCents,
+  });
+
+  final String title;
+  final int count;
+  final int totalCents;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              '$title ($count)',
+              style: const TextStyle(
+                fontWeight: FontWeight.w700,
+                fontSize: 15,
+                letterSpacing: -0.2,
+              ),
+            ),
+          ),
+          Text(
+            CurrencyUtils.formatCents(totalCents),
+            style: TextStyle(
+              fontWeight: FontWeight.w700,
+              fontSize: 13.4,
+              color: mutedOf(context),
+              fontFeatures: kTabularFigures,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

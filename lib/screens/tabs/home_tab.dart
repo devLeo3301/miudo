@@ -198,8 +198,8 @@ class HomeTab extends StatelessWidget {
               onTap: () => onNavigate(3),
             ),
             _CircleAction(
-              icon: Icons.savings_outlined,
-              label: 'Caixinhas',
+              icon: Icons.account_balance_wallet_outlined,
+              label: 'Carteira',
               onTap: () => onNavigate(4),
             ),
           ],
@@ -423,7 +423,7 @@ class HomeTab extends StatelessWidget {
           if (data.boxes.isNotEmpty) ...[
             const SizedBox(height: 24),
             _SectionRowHeader(
-              title: 'Caixinhas',
+              title: 'Carteira',
               actionLabel: 'Abrir',
               onAction: () => onNavigate(4),
             ),
